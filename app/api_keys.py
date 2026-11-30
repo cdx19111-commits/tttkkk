@@ -20,6 +20,13 @@ from fastapi.responses import JSONResponse
 
 DEFAULT_FILE = "/app/runtime/api_keys.json"
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+# 这些路径用 POST 传参，但语义是只读查询，read 权限也放行。
+# 新增同类接口时加到这里，并在注释里写清为什么不写库。
+READ_SAFE_PATHS = {
+    "/openapi/v1/listing/resolve",   # 素材解析：只读查询型号下的可用素材
+    "/openapi/v1/listing/precheck",  # 批量预检：只读查询，不写库
+}
+
 PROTECTED_PREFIX = "/openapi/"
 
 _cache: dict[str, object] = {"mtime": None, "keys": {}}
@@ -88,7 +95,9 @@ def check(request) -> JSONResponse | None:
         return JSONResponse({"code": code, "message": message},
                             status_code=401, headers={"Cache-Control": "no-store"})
 
-    if request.method not in SAFE_METHODS and str(record.get("scope", "read")) != "full":
+    path_key = path.rstrip("/") or "/"
+    read_safe = path_key in READ_SAFE_PATHS
+    if request.method not in SAFE_METHODS and not read_safe and str(record.get("scope", "read")) != "full":
         return JSONResponse({"code": "FORBIDDEN", "message": "该 API Key 只有只读权限"},
                             status_code=403, headers={"Cache-Control": "no-store"})
     return None

@@ -53,6 +53,14 @@ def test_valid_key_passes_through_to_router(keys_env):
     assert client.get("/openapi/v1/nope", headers={"X-API-Key": "pk_good"}).status_code not in (401, 403)
 
 
+def test_read_scope_allows_read_safe_post(keys_env):
+    keys_env([_rec("pk_read", scope="read")])
+    client = TestClient(app)
+    for path in ("/openapi/v1/listing/resolve", "/openapi/v1/listing/precheck"):
+        # 只读查询语义的 POST 应放行（未走到 403；路由不存在时 404、下游不可达时 5xx 均可）
+        assert client.post(path, headers={"X-API-Key": "pk_read"}).status_code not in (401, 403), path
+
+
 def test_read_scope_blocks_write_methods(keys_env):
     keys_env([_rec("pk_read", scope="read"), _rec("pk_full", scope="full")])
     client = TestClient(app)
