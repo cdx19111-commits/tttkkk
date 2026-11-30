@@ -32,7 +32,6 @@ if str(SERVICE_ROOT) not in sys.path:
 
 from catalog import (ExistingMain, Target, _template_for, brand_group, is_black,
                      load_all_sources, load_shop_targets, orientation_ok, target_key)  # noqa: E402
-from app.shop_directory import SHOP_DIRECTORY, shop_label  # noqa: E402
 from engine import compose, cutout_product, foreground_luminance, load_config  # noqa: E402
 from sample_config import (BACKUP_ROOT, FONT_PATH, META_DB, OUTPUT_V03, REAL_DB, REAL_V03,
                            SAMPLE_ROOT, SAMPLE_V03, SHOP_ID, SHOP_NAME,
@@ -49,7 +48,18 @@ RUN_LOCK = threading.Lock()
 # snapshot, so the existing Douyin gallery shows the generated image instead
 # of a second/parallel item.  Production uses the same idea under v03data.
 SERVICE_V03 = OUTPUT_V03
-SHOP_NAMES = {shop_id: shop_label(shop_id) for shop_id in SHOP_DIRECTORY}
+SHOP_NAMES = {
+    "129675602": "爱回收官方旗舰店",
+    "25565842": "爱回收严选二手手机",
+    "636781": "爱回收二手手机旗舰店",
+    "7970406": "爱回收严选二手数码",
+    "51165770": "爱回收严选二手优品",
+    "25595926": "拍拍二手悦玥手机专卖店",
+    "168976032": "拍拍严选手机优品",
+    "5576543": "拍拍严选二手手机",
+    "156450040": "拍拍二手数码",
+    "208501840": "返航新生二手手机旗舰店",
+}
 TZ = ZoneInfo("Asia/Shanghai")
 AUTO_ENABLED = os.getenv("MAIN_IMAGE_AUTO_ENABLED", "0") == "1"
 AUTO_TIME = os.getenv("MAIN_IMAGE_AUTO_TIME", "02:30")
@@ -446,6 +456,45 @@ def choose_source(conn: sqlite3.Connection, target: Target):
     return source, cutout, stats, reason
 
 
+def display_model_name(target: Target) -> str:
+    name = str(target.model_name or "").strip()
+    brand = str(target.brand_label or "").strip()
+    key = str(target.brand or "").strip().casefold()
+    if not name:
+        return brand
+    if not brand:
+        return name
+    if key in {"apple", "苹果"} or brand.casefold() in {"apple", "苹果"}:
+        return name
+    if name.casefold().startswith(brand.casefold()):
+        return name
+    return f"{brand} {name}"
+
+
+def _is_no_template(cfg: dict) -> bool:
+    return str(cfg.get("background_mode") or "") == "white"
+
+
+def _clamp_template_config(cfg: dict) -> dict:
+    product = cfg.setdefault("product_image", {})
+    text = cfg.setdefault("product_name", {})
+    for key in ("center_x", "center_y"):
+        if key in product:
+            product[key] = max(0, min(1080, int(product[key])))
+        if key in text:
+            text[key] = max(0, min(1080, int(text[key])))
+    for key in ("max_width", "max_height"):
+        if key in product:
+            product[key] = max(40, min(1080, int(product[key])))
+    if "font_size" in text:
+        text["font_size"] = max(10, min(160, int(text["font_size"])))
+    if "max_width" in text:
+        text["max_width"] = max(40, min(1080, int(text["max_width"])))
+    if "text" in text:
+        text["text"] = str(text["text"] or "")[:80]
+    return cfg
+
+
 def output_path(target: Target) -> Path:
     return SERVICE_V03 / target.existing.local_path
 
@@ -473,8 +522,12 @@ def generate_one(conn: sqlite3.Connection, target: Target, force: bool, run_id: 
     cfg = {"global": {"font_path": FONT_PATH, "bg_mode": "white",
                       "prefer_ai_remove_bg": False},
            "templates": {target.template_key: template_cfg}}
-    text = str(template_cfg.get("product_name", {}).get("text") or target.model_name)
-    image = compose(target.template_key, cutout, text, cfg)
+    product = cutout
+    if _is_no_template(template_cfg):
+        text = display_model_name(target)
+    else:
+        text = str(template_cfg.get("product_name", {}).get("text") or display_model_name(target))
+    image = compose(target.template_key, product, text, cfg)
     output = output_path(target)
     output.parent.mkdir(parents=True, exist_ok=True)
     temp = output.with_name(output.name + ".tmp")
@@ -488,10 +541,9 @@ def generate_one(conn: sqlite3.Connection, target: Target, force: bool, run_id: 
         shutil.move(str(output), str(backup))
     temp.replace(output)
     output_sha = sha256(output)
-    output_size = output.stat().st_size
-    gallery_error = ensure_manual_gallery_entry(target, output, output_sha, output_size)
+    gallery_error = ensure_manual_gallery_entry(target, output, output_sha, output.stat().st_size)
     if not gallery_error:
-        gallery_error = sync_gallery_row(target, output_sha, output_size)
+        gallery_error = sync_gallery_row(target, output_sha, output.stat().st_size)
     values = dict(
         shop_id=target.shop_id, model_key=target.key, model_name=target.model_name,
         asset_id=source.asset_id, source_path=str(REAL_V03 / source.local_path),
@@ -531,10 +583,12 @@ def item_payload(conn: sqlite3.Connection, target: Target) -> dict:
     return {
         "shop_id": target.shop_id, "shop_name": SHOP_NAMES.get(target.shop_id, target.shop_id),
         "model_key": target.key, "model_name": target.model_name,
+        "display_name": display_model_name(target),
         "category": target.category, "brand_label": target.brand_label,
         "template_key": target.template_key,
         "template_id": template["id"] if template else None,
         "template_version": template["version"] if template else None,
+        "has_template": template is not None,
         "source_color": source["color"] if source else "",
         "source_asset_id": source["asset_id"] if source else "",
         "status": status,
@@ -818,7 +872,8 @@ def overview(shop_id: str = SHOP_ID):
 
 @app.get("/api/v1/main-images/items")
 def items(shop_id: str = SHOP_ID, category: str = "", brand: str = "", model: str = "",
-          q: str = "", status: str = "", offset: int = Query(0, ge=0),
+          q: str = "", status: str = "", template_key: str = "",
+          only_with_template: bool = False, offset: int = Query(0, ge=0),
           limit: int = Query(100, ge=1, le=1000)):
     with db() as conn:
         rows = [item_payload(conn, t) for t in targets(shop_id)]
@@ -830,9 +885,13 @@ def items(shop_id: str = SHOP_ID, category: str = "", brand: str = "", model: st
         rows = [x for x in rows if x["model_name"] == model or x["model_key"] == model]
     if q:
         needle = q.casefold()
-        rows = [x for x in rows if needle in f"{x['model_name']} {x['model_key']} {x['source_color']}".casefold()]
+        rows = [x for x in rows if needle in f"{x['display_name']} {x['model_name']} {x['model_key']} {x['source_color']}".casefold()]
     if status:
         rows = [x for x in rows if x["status"] == status]
+    if template_key:
+        rows = [x for x in rows if x["template_key"] == template_key]
+    if only_with_template:
+        rows = [x for x in rows if x["has_template"]]
     return {"total": len(rows), "limit": limit, "offset": offset, "items": rows[offset:offset + limit]}
 
 
@@ -985,11 +1044,23 @@ def start_run(payload: Optional[dict] = None):
     shop_id = str(payload.get("shop_id") or SHOP_ID)
     selected = set(payload.get("model_keys") or [])
     force = bool(payload.get("force"))
+    template_key = str(payload.get("template_key") or "").strip()
+    only_with_template = bool(payload.get("only_with_template"))
     if not RUN_LOCK.acquire(blocking=False):
         raise HTTPException(409, "已有生成任务在运行，请等待完成")
     try:
         all_targets = targets(shop_id)
         work = [t for t in all_targets if not selected or t.key in selected]
+        if template_key:
+            work = [t for t in work if t.template_key == template_key]
+        if only_with_template:
+            with db() as conn:
+                allowed = {}
+                for target in work:
+                    key = target.template_key
+                    if key not in allowed:
+                        allowed[key] = resolve_template(conn, shop_id, key) is not None
+                work = [t for t in work if allowed.get(t.template_key)]
         if not work:
             RUN_LOCK.release()
             return {"run_id": "", "total": 0, "status": "done", **(_run_counts())}
@@ -1072,6 +1143,10 @@ def delete_template(template_id: int):
         row = conn.execute("select * from main_templates where id=?", (template_id,)).fetchone()
         if not row:
             raise HTTPException(404, "模板不存在")
+        running = conn.execute(
+            "select run_id from runs where status='running' limit 1").fetchone()
+        if running:
+            raise HTTPException(409, "当前有批量生成任务正在运行，请等任务结束后再删除模板")
         image_path = row["image_path"]
         was_active = bool(int(row["active"] or 0))
         conn.execute("delete from main_templates where id=?", (template_id,))
@@ -1173,11 +1248,14 @@ def template_preview_image(template_id: int, shop_id: str = SHOP_ID):
     source_path = (REAL_V03 / source["source_path"]) if source else REAL_V03 / target.sources[0].local_path
     if not source_path.is_file():
         source_path = REAL_V03 / target.sources[0].local_path
-    cutout, _ = cutout_product(source_path)
     cfg = json.loads(template["config_json"])
     cfg["template_path"] = template["image_path"]
-    text = str(cfg.get("product_name", {}).get("text") or target.model_name)
-    image = compose(target.template_key, cutout, text,
+    product, _ = cutout_product(source_path)
+    if _is_no_template(cfg):
+        text = display_model_name(target)
+    else:
+        text = str(cfg.get("product_name", {}).get("text") or display_model_name(target))
+    image = compose(target.template_key, product, text,
                     {"global": {"font_path": FONT_PATH, "bg_mode": "white",
                                 "prefer_ai_remove_bg": False},
                      "templates": {target.template_key: cfg}})
@@ -1293,6 +1371,49 @@ async def upload_template(shop_id: str = Form(""), category: str = Form(...),
         temp.unlink(missing_ok=True)
 
 
+@app.post("/api/v1/main-images/templates/{template_id}/template-mode")
+async def set_template_mode(template_id: int, request: Request):
+    payload = await request.json()
+    enabled = bool(payload.get("enabled"))
+    with db() as conn:
+        row = conn.execute("select * from main_templates where id=?", (template_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "模板不存在")
+        cfg = json.loads(row["config_json"])
+        product = payload.get("product_image") or {}
+        incoming_text = payload.get("product_name") or {}
+        cfg["product_image"] = {**cfg.get("product_image", {}), **product}
+        if enabled:
+            cfg["product_name"] = {**cfg.get("product_name", {}), **incoming_text}
+        else:
+            extra = dict(incoming_text)
+            extra.pop("text", None)
+            cfg["product_name"] = {**cfg.get("product_name", {}), **extra}
+        text_cfg = cfg.setdefault("product_name", {})
+        if enabled:
+            if not _is_no_template(cfg):
+                cfg["saved_product_name_text"] = str(text_cfg.get("text") or "")
+                cfg["background_mode"] = "white"
+                cfg.pop("use_original_product", None)
+                text_cfg["text"] = ""
+        else:
+            if _is_no_template(cfg):
+                saved = cfg.pop("saved_product_name_text", "")
+                text_cfg["text"] = str(saved or "")
+                cfg.pop("background_mode", None)
+                cfg.pop("use_original_product", None)
+        cfg["template_path"] = row["image_path"]
+        cfg = _clamp_template_config(cfg)
+        conn.execute("""update main_templates set config_json=?, active=1
+            where id=?""", (json.dumps(cfg, ensure_ascii=False), template_id))
+        conn.execute("""update main_templates set active=0
+            where scope=? and shop_id=? and category=? and id<>?""",
+            (row["scope"], row["shop_id"], row["category"], template_id))
+        conn.commit()
+        new = conn.execute("select * from main_templates where id=?", (template_id,)).fetchone()
+    return template_payload(new)
+
+
 @app.post("/api/v1/main-images/templates/{template_id}/config")
 async def update_template_config(template_id: int, request: Request):
     payload = await request.json()
@@ -1305,20 +1426,7 @@ async def update_template_config(template_id: int, request: Request):
         cfg = json.loads(row["config_json"])
         cfg["product_image"] = {**cfg.get("product_image", {}), **product}
         cfg["product_name"] = {**cfg.get("product_name", {}), **text}
-        for key in ("center_x", "center_y"):
-            if key in cfg["product_image"]:
-                cfg["product_image"][key] = max(0, min(1080, int(cfg["product_image"][key])))
-            if key in cfg["product_name"]:
-                cfg["product_name"][key] = max(0, min(1080, int(cfg["product_name"][key])))
-        for key in ("max_width", "max_height"):
-            if key in cfg["product_image"]:
-                cfg["product_image"][key] = max(40, min(1080, int(cfg["product_image"][key])))
-        if "font_size" in cfg["product_name"]:
-            cfg["product_name"]["font_size"] = max(10, min(160, int(cfg["product_name"]["font_size"])))
-        if "max_width" in cfg["product_name"]:
-            cfg["product_name"]["max_width"] = max(40, min(1080, int(cfg["product_name"]["max_width"])))
-        if "text" in cfg["product_name"]:
-            cfg["product_name"]["text"] = str(cfg["product_name"]["text"] or "")[:80]
+        cfg = _clamp_template_config(cfg)
         cfg["template_path"] = row["image_path"]
         # 版式调整只更新当前这一条，不再自动创建新版本。
         conn.execute("""update main_templates set config_json=?, active=1
@@ -1369,9 +1477,12 @@ async def preview_config(request: Request):
     source_path = (REAL_V03 / source["source_path"]) if source else None
     if source_path is None or not source_path.is_file():
         source_path = REAL_V03 / target.sources[0].local_path
-    cutout, _ = cutout_product(source_path)
-    text = str(cfg.get("product_name", {}).get("text") or target.model_name)
-    image = compose(target.template_key, cutout, text,
+    product, _ = cutout_product(source_path)
+    if _is_no_template(cfg):
+        text = display_model_name(target)
+    else:
+        text = str(cfg.get("product_name", {}).get("text") or display_model_name(target))
+    image = compose(target.template_key, product, text,
                     {"global": {"font_path": FONT_PATH, "bg_mode": "white",
                                 "prefer_ai_remove_bg": False},
                      "templates": {target.template_key: cfg}})
@@ -1398,11 +1509,14 @@ def preview(model_key: str, template_id: Optional[int] = None, shop_id: str = SH
     if source_path is None or not source_path.is_file():
         source_asset = target.sources[0]
         source_path = REAL_V03 / source_asset.local_path
-    cutout, _ = cutout_product(source_path)
     cfg = json.loads(template["config_json"])
     cfg["template_path"] = template["image_path"]
-    text = str(cfg.get("product_name", {}).get("text") or target.model_name)
-    image = compose(target.template_key, cutout, text,
+    product, _ = cutout_product(source_path)
+    if _is_no_template(cfg):
+        text = display_model_name(target)
+    else:
+        text = str(cfg.get("product_name", {}).get("text") or display_model_name(target))
+    image = compose(target.template_key, product, text,
                     {"global": {"font_path": FONT_PATH, "bg_mode": "white",
                                 "prefer_ai_remove_bg": False},
                      "templates": {target.template_key: cfg}})

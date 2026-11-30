@@ -3,7 +3,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = ROOT / "frontend-modules/douyin-main/versions/1.0.21"
+VERSION = ROOT / "frontend-modules/douyin-main/versions/1.0.27"
 
 
 def test_layout_save_is_in_place_and_delete_is_version_scoped():
@@ -13,6 +13,7 @@ def test_layout_save_is_in_place_and_delete_is_version_scoped():
     assert "保存版式" in html
     assert "保存为新版本" not in html
     assert "版式已保存（版本 " in js
+    assert "previewTemplate(data.id)" not in js
     assert "其他版本不会受影响" in js
     assert 'data-dy-template-version="' in js
 
