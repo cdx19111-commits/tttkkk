@@ -164,7 +164,10 @@ def compose(template_key: str, product: Image.Image, text: str,
             cfg: dict | None = None) -> Image.Image:
     cfg = cfg or load_config()
     template_cfg = cfg["templates"][template_key]
-    template = load_template(template_cfg["template_path"])
+    if str(template_cfg.get("background_mode") or "") == "white":
+        template = Image.new("RGBA", (1080, 1080), (255, 255, 255, 255))
+    else:
+        template = load_template(template_cfg["template_path"])
 
     if template_cfg["product_image"].get("auto_crop_square", False):
         product = auto_crop_square(product, template_cfg["product_image"].get("square_size", 0))
