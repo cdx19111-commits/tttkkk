@@ -1,6 +1,7 @@
 """Catalog helpers: shop/model matching and source-image selection."""
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 import unicodedata
@@ -105,6 +106,7 @@ class SourceAsset:
     sha256: str = ""
     brand: str = ""
     category: str = "phone"
+    quality: str = "A"
 
 
 @dataclass
@@ -179,23 +181,44 @@ def load_targets(shop_id: str, wanted: list[str], db_path: Path) -> list[Target]
 _CATEGORY_FOLDERS = {"手机", "平板", "手表", "笔记本", "其他数码"}
 
 
-def _file_stem(name: str, brand: str = "") -> str:
-    stem = re.sub(r"\.(png|jpe?g|webp)$", "", str(name or ""), flags=re.I)
+def _strip_brand_prefix(name: str, brand: str = "") -> str:
+    stem = re.sub(r"\.(png|jpe?g|webp)$", "", str(name or ""), flags=re.I).strip()
     if brand:
-        for prefix in {brand, brand.replace(" ", ""), brands.brand_key(brand)}:
-            if prefix and stem.startswith(prefix):
+        key = brands.brand_key(brand)
+        candidates = {brand, brand.replace(" ", ""), key, brands.brand_label(brand)}
+        candidates |= {alias for alias, value in brands.BRAND_ALIASES.items() if value == key}
+        for prefix in sorted((x for x in candidates if x), key=len, reverse=True):
+            if stem.casefold().startswith(prefix.casefold()):
                 stem = stem[len(prefix):].lstrip("_- ")
                 break
+    return stem or str(name or "").strip()
+
+
+def _file_stem(name: str, brand: str = "") -> str:
+    stem = _strip_brand_prefix(name, brand)
     # Flat files use _color suffixes; keep hyphens in model names.
     return re.split(r"_", stem)[0].strip() or stem
 
 
+_CATEGORY_NAMES = {
+    "手机": "phone", "phone": "phone",
+    "平板": "tablet", "tablet": "tablet",
+    "手表": "watch", "watch": "watch",
+    "笔记本": "laptop", "laptop": "laptop",
+}
+
+
+def _normalized_category(category: str) -> str:
+    return _CATEGORY_NAMES.get(str(category or ""), str(category or "laptop"))
+
+
 def _template_for(category: str, brand_group_value: str) -> tuple[str, str]:
-    if not category or category in {"手机", "phone"}:
+    normalized = _normalized_category(category)
+    if normalized == "phone":
         return ("ios_phone" if brand_group_value == "apple" else "android_phone", "phone")
-    if category == "平板":
+    if normalized == "tablet":
         return ("ipad" if brand_group_value == "apple" else "android_tablet", "tablet")
-    if category == "手表":
+    if normalized == "watch":
         return ("watch", "watch")
     return ("other_digital", "laptop")
 
@@ -213,58 +236,156 @@ def _parse_item(source_path: str):
     return None
 
 
-def load_shop_targets(shop_id: str, db_path: Path) -> list[Target]:
-    """All model folders/files in one shop that have an A-level white source."""
+def _asset_from_row(row: sqlite3.Row) -> SourceAsset:
+    return SourceAsset(
+        row["id"], str(row["model_id"] or ""),
+        str(row["model_name"] or row["model_dir"] or ""),
+        str(row["color"] or ""), str(row["local_path"] or ""),
+        row["width"], row["height"], str(row["sha256"] or ""),
+        str(row["brand"] or ""), str(row["category"] or "phone"),
+        str(row["quality_level"] or "A"),
+    )
+
+
+def load_catalog_sources(db_path: Path) -> dict[tuple[str, str, str], list[SourceAsset]]:
+    """Global catalog: all usable white sources, grouped by category+brand+model.
+
+    Phones keep the existing A-level gate.  Tablet/watch/laptop currently have
+    no A-level white assets, so they use the best B-level white source instead
+    of disappearing from the catalog entirely.  X-level assets are never used.
+    """
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
+    grouped: dict[tuple[str, str, str], list[SourceAsset]] = defaultdict(list)
     try:
-        shop_items: dict[tuple[str, str], list[tuple[ExistingMain, str, str]]] = defaultdict(list)
+        for row in conn.execute(
+            "select id, model_id, coalesce(nullif(model_name,''), model_dir) as model_name, "
+            "model_dir, coalesce(nullif(display_color,''), nullif(standard_color,''), color) as color, "
+            "local_path, width, height, coalesce(sha256,'') as sha256, "
+            "coalesce(nullif(brand_name,''), nullif(display_brand,''), brand_dir, '') as brand, "
+            "category, quality_level "
+            "from image_assets where asset_kind='white' and quality_level in ('A','B')"
+        ):
+            category = str(row["category"] or "phone")
+            key = (category, brand_group(row["brand"]), model_key(row["model_name"]))
+            grouped[key].append(_asset_from_row(row))
+    finally:
+        conn.close()
+    selected: dict[tuple[str, str, str], list[SourceAsset]] = {}
+    for key, items in grouped.items():
+        category = key[0]
+        if category == "phone":
+            items = [x for x in items if x.quality == "A"]
+        else:
+            a_level = [x for x in items if x.quality == "A"]
+            items = a_level or [x for x in items if x.quality == "B"]
+        if items:
+            selected[key] = items
+    return selected
+
+
+def load_shop_existing(shop_id: str, db_path: Path) -> dict[tuple[str, str], ExistingMain]:
+    """Existing Feishu-derived items, used only to choose the output location."""
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    grouped: dict[tuple[str, str], list[ExistingMain]] = defaultdict(list)
+    try:
         columns = {row[1] for row in conn.execute("pragma table_info(douyin_gallery_items)")}
-        active_filter = "coalesce(is_active,1)=1" if "is_active" in columns else "1=1"
+        active_filter = " and coalesce(is_active,1)=1" if "is_active" in columns else ""
         for row in conn.execute(
             "select item_id, source_path, name, extension, local_path, width, height "
-            f"from douyin_gallery_items where source_path like ? and {active_filter}",
+            "from douyin_gallery_items where source_path like ?" + active_filter,
             (f"抖音主图/{shop_id}/%",),
         ):
             parsed = _parse_item(row["source_path"])
             if not parsed:
                 continue
-            category, brand, model = parsed
-            existing = ExistingMain(row["item_id"], row["source_path"], row["name"],
-                                    row["extension"], row["local_path"],
-                                    row["width"], row["height"])
-            shop_items[(brand_group(brand), model_key(model))].append((existing, category, brand))
-
-        sources: dict[tuple[str, str], list[SourceAsset]] = defaultdict(list)
-        for row in conn.execute(
-            "select id, model_id, coalesce(nullif(model_name,''), model_dir), "
-            "coalesce(nullif(display_color,''), nullif(standard_color,''), color), "
-            "local_path, width, height, coalesce(sha256,''), "
-            "coalesce(nullif(brand_name,''), nullif(display_brand,''), brand_dir, '') "
-            "from image_assets where category='phone' and asset_kind='white' "
-            "and quality_level='A'"
-        ):
-            sources[(brand_group(row[8]), model_key(row[2]))].append(
-                SourceAsset(row[0], str(row[1] or ""), row[2], row[3] or "",
-                            row[4], row[5], row[6], row[7], row[8], "phone"))
+            _, brand, model = parsed
+            grouped[(brand_group(brand), model_key(model))].append(
+                ExistingMain(row["item_id"], row["source_path"], row["name"],
+                             row["extension"], row["local_path"], row["width"], row["height"])
+            )
     finally:
         conn.close()
+    return {key: sorted(items, key=lambda x: (x.local_path, x.item_id))[0]
+            for key, items in grouped.items()}
 
+
+def shop_style(shop_id: str, db_path: Path) -> str:
+    """Use the shop's existing directory depth; new shops get the canonical deep layout."""
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        depths = [len(str(row[0]).split("/")) for row in conn.execute(
+            "select source_path from douyin_gallery_items where source_path like ?",
+            (f"抖音主图/{shop_id}/%",))]
+    finally:
+        conn.close()
+    if any(depth >= 6 for depth in depths):
+        return "deep"
+    if any(depth == 5 for depth in depths):
+        return "flat_category"
+    return "deep"
+
+
+_CATEGORY_FOLDERS_BY_ID = {
+    "phone": "手机", "tablet": "平板", "watch": "手表", "laptop": "笔记本",
+}
+
+
+def default_existing(shop_id: str, model_name: str, brand: str,
+                     category: str, db_path: Path, style: str | None = None) -> ExistingMain:
+    """Synthetic output location for a model absent from the shop's imported folder."""
+    safe = re.sub(r'[\\/:*?"<>|]', "_", str(model_name or "")).strip() or "未命名"
+    category = _normalized_category(category)
+    cat_folder = _CATEGORY_FOLDERS_BY_ID.get(category, "其他数码")
+    brand = str(brand or "未标品牌").strip() or "未标品牌"
+    style = style or shop_style(shop_id, db_path)
+    if style == "flat_category":
+        rel = f"{cat_folder}/{brand}/{safe}.png"
+    elif style == "flat_brand":
+        rel = f"{brand}/{safe}.png"
+    else:
+        rel = f"{cat_folder}/{brand}/{safe}/{safe}.png"
+    local = f"douyin_main_images/manual/{shop_id}/{rel}"
+    digest = hashlib.sha256(f"{shop_id}|{brand_group(brand)}|{model_key(model_name)}|{category}".encode()).hexdigest()[:24]
+    return ExistingMain(
+        f"manual:{digest}", f"抖音主图/{shop_id}/{rel}", f"{safe}.png", "png", local, 0, 0,
+    )
+
+
+def load_shop_targets(shop_id: str, db_path: Path) -> list[Target]:
+    """Global model catalog, attached to one shop's output locations.
+
+    The Feishu-derived folder list is no longer a whitelist: every shop sees
+    every model that has a usable white source.  Existing shop items are used
+    only to decide which file to replace; missing items get a synthetic path
+    under the shop's local gallery.
+    """
+    catalog = load_catalog_sources(db_path)
+    existing_by_key = load_shop_existing(shop_id, db_path)
+    style = shop_style(shop_id, db_path)
     result: list[Target] = []
-    for key, grouped in shop_items.items():
-        if key not in sources:
-            continue
-        existing, category, brand = sorted(grouped, key=lambda x: (x[0].local_path, x[0].item_id))[0]
-        template_key, normalized_category = _template_for(category, key[0])
-        model_name = _file_stem(existing.name, brand) if not category else (
-            existing.source_path.split("/")[4] if len(existing.source_path.split("/")) >= 6
-            else _file_stem(existing.name, brand))
-        if not model_name:
-            model_name = sources[key][0].model_name
-        result.append(Target(model_name=model_name, brand=key[0], group=key[0],
-                             key=target_key(key[0], key[1]), template_key=template_key, existing=existing,
-                             sources=sources[key], shop_id=shop_id,
-                             category=normalized_category, brand_label=brand))
+    seen_keys: set[str] = set()
+    for (asset_category, group, model_key_value), assets in catalog.items():
+        source = sorted(
+            assets,
+            key=lambda x: (x.quality != "A", is_black(x.color), x.color, x.asset_id),
+        )[0]
+        target_template, category = _template_for(asset_category, group)
+        model_name = _strip_brand_prefix(source.model_name or model_key_value, source.brand)
+        brand_label = source.brand or brands.brand_label(group) or group
+        key_value = target_key(group, model_key_value)
+        if key_value in seen_keys:
+            key_value = f"{key_value}:{category}"
+        seen_keys.add(key_value)
+        existing = existing_by_key.get((group, model_key_value))
+        if existing is None:
+            existing = default_existing(shop_id, model_name, brand_label, category, db_path, style)
+        result.append(Target(
+            model_name=model_name, brand=group, group=group, key=key_value,
+            template_key=target_template, existing=existing, sources=assets,
+            shop_id=shop_id, category=category, brand_label=brand_label,
+        ))
     return sorted(result, key=lambda x: (x.category, x.brand, x.model_name))
 
 

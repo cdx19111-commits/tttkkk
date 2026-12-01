@@ -3,7 +3,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = ROOT / "frontend-modules/douyin-main/versions/1.0.27"
+VERSION = ROOT / "frontend-modules/douyin-main/versions/1.0.29"
 
 
 def test_layout_editor_has_same_row_template_toggle():
