@@ -58,7 +58,8 @@ def find_font(font_name_hint: str = "SourceHanSans", fallback_size: int = 40) ->
     for path in candidates:
         if os.path.exists(path):
             try:
-                font = ImageFont.truetype(path, fallback_size)
+                font = ImageFont.truetype(path, fallback_size,
+                                          index=font_face_index(path))
                 return font, path
             except Exception:
                 continue
@@ -71,12 +72,71 @@ def find_font(font_name_hint: str = "SourceHanSans", fallback_size: int = 40) ->
     return ImageFont.load_default(), ""
 
 
+_FONT_INDEX_CACHE: Dict[Tuple[str, float, int], int] = {}
+
+
+def font_face_index(font_path: str) -> int:
+    """Pick the Simplified Chinese face from a TTC/OTC collection.
+
+    NotoSansCJK-Regular.ttc contains JP, KR, SC, TC and HK faces.  Pillow
+    defaults to face 0 (JP), which renders some Chinese characters with the
+    Japanese glyph variant (for example 苹 becomes the JP form with 八-like
+    strokes).  The web page falls back to a Simplified Chinese system font
+    when the TTC cannot be loaded by the browser, so the generated image must
+    also use the SC face.
+    """
+    override = os.environ.get("MAIN_IMAGE_FONT_INDEX", "").strip()
+    if override:
+        try:
+            return int(override)
+        except ValueError:
+            pass
+    path = Path(font_path)
+    if not path.is_file():
+        return 0
+    try:
+        stat = path.stat()
+        cache_key = (str(path.resolve()), stat.st_mtime, stat.st_size)
+    except OSError:
+        return 0
+    if cache_key in _FONT_INDEX_CACHE:
+        return _FONT_INDEX_CACHE[cache_key]
+    index = 0
+    if path.suffix.lower() in {".ttc", ".otc"}:
+        for candidate in range(16):
+            try:
+                name = ImageFont.truetype(str(path), 12, index=candidate).getname()[0]
+            except Exception:
+                break
+            normalized = str(name or "").casefold()
+            if (" sc" in normalized or normalized.endswith(" sc")
+                    or "simplified" in normalized or "简体" in normalized
+                    or " gb" in normalized or normalized.endswith(" gb")
+                    or " cn" in normalized or normalized.endswith(" cn")):
+                index = candidate
+                break
+    _FONT_INDEX_CACHE[cache_key] = index
+    return index
+
+
 def load_font(font_path: str, size: int) -> ImageFont.FreeTypeFont:
-    """加载指定路径的字体。"""
+    """加载指定路径的字体；TTC 优先选择简体中文字面。"""
     if not font_path or not os.path.exists(font_path):
         font, _ = find_font(fallback_size=size)
         return font
-    return ImageFont.truetype(font_path, size)
+    return ImageFont.truetype(font_path, size, index=font_face_index(font_path))
+
+
+def _reload_font(font: ImageFont.FreeTypeFont, size: int) -> ImageFont.FreeTypeFont:
+    """Reload the same face at another size, preserving TTC face index."""
+    path = getattr(font, "path", None)
+    index = int(getattr(font, "index", 0) or 0)
+    if path:
+        try:
+            return ImageFont.truetype(path, size, index=index)
+        except Exception:
+            pass
+    return ImageFont.load_default()
 
 
 def remove_background_simple(img: Image.Image, bg_color: Tuple[int, int, int] = (255, 255, 255),
@@ -243,14 +303,7 @@ def draw_text_with_max_width(draw: ImageDraw.Draw, text: str, position: Tuple[in
         new_size = int(original_size * scale)
         if new_size < 10:
             new_size = 10  # 最小字号限制
-        try:
-            font_path = font.path if hasattr(font, "path") else None
-            if font_path:
-                font = ImageFont.truetype(font_path, new_size)
-            else:
-                font = ImageFont.load_default()
-        except Exception:
-            font = ImageFont.load_default()
+        font = _reload_font(font, new_size)
         bbox = draw.textbbox((0, 0), text, font=font)
         text_w = bbox[2] - bbox[0]
         text_h = bbox[3] - bbox[1]

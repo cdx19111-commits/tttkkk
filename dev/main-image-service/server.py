@@ -30,8 +30,9 @@ SERVICE_ROOT = Path(__file__).resolve().parent
 if str(SERVICE_ROOT) not in sys.path:
     sys.path.insert(0, str(SERVICE_ROOT))
 
-from catalog import (ExistingMain, Target, _template_for, brand_group, is_black,
-                     load_all_sources, load_shop_targets, orientation_ok, target_key)  # noqa: E402
+from catalog import (ExistingMain, Target, _template_for, brand_group, default_existing,
+                     is_black, load_all_sources, load_shop_targets, orientation_ok,
+                     target_key)  # noqa: E402
 from engine import compose, cutout_product, foreground_luminance, load_config  # noqa: E402
 from sample_config import (BACKUP_ROOT, FONT_PATH, META_DB, OUTPUT_V03, REAL_DB, REAL_V03,
                            SAMPLE_ROOT, SAMPLE_V03, SHOP_ID, SHOP_NAME,
@@ -246,34 +247,8 @@ def resolve_template(conn: sqlite3.Connection, shop_id: str, category: str):
         order by version desc limit 1""", (category,)).fetchone()
 
 
-def _shop_style(shop_id: str) -> str:
-    with sqlite3.connect(f"file:{REAL_DB}?mode=ro", uri=True) as conn:
-        depths = [len(str(row[0]).split("/")) for row in conn.execute(
-            "select source_path from douyin_gallery_items where source_path like ?",
-            (f"抖音主图/{shop_id}/%",))]
-    if any(depth >= 6 for depth in depths):
-        return "deep"
-    if any(depth == 5 for depth in depths):
-        return "flat_category"
-    return "flat_brand"
-
-
 def _manual_existing(shop_id: str, model_name: str, brand: str, category: str) -> ExistingMain:
-    safe = re.sub(r'[\\/:*?"<>|]', "_", model_name).strip() or model_name
-    cat_folder = {"phone": "手机", "tablet": "平板", "watch": "手表", "laptop": "笔记本"}.get(category, "手机")
-    brand = brand or "未标品牌"
-    style = _shop_style(shop_id)
-    if style == "deep":
-        rel = f"{cat_folder}/{brand}/{safe}/{safe}.png"
-        local = f"douyin_main_images/manual/{shop_id}/{rel}"
-    elif style == "flat_category":
-        rel = f"{cat_folder}/{brand}/{safe}.png"
-        local = f"douyin_main_images/manual/{shop_id}/{rel}"
-    else:
-        rel = f"{brand}/{safe}.png"
-        local = f"douyin_main_images/manual/{shop_id}/{rel}"
-    return ExistingMain(f"manual:{shop_id}:{safe}", f"抖音主图/{shop_id}/{rel}",
-                        f"{safe}.png", "png", local, 0, 0)
+    return default_existing(shop_id, model_name, brand, category, REAL_DB)
 
 
 def _gallery_writable() -> bool:
@@ -434,7 +409,7 @@ def choose_source(conn: sqlite3.Connection, target: Target):
             continue
         candidates.append((source, cutout, stats, foreground_luminance(cutout)))
     if not candidates:
-        raise RuntimeError("没有方向合格的 A 级源图（需要竖版正面/背面商品图）")
+        raise RuntimeError("没有方向合格的可用白底源图（需要竖版正面/背面商品图）")
     if saved:
         for source, cutout, stats, _ in candidates:
             if source.asset_id == saved["asset_id"]:
@@ -717,8 +692,12 @@ def shops():
             parts = str(path).split("/")
             if len(parts) >= 3 and parts[0] == "抖音主图":
                 counts[parts[1]] = counts.get(parts[1], 0) + 1
-    return {"items": [{"shop_id": key, "name": SHOP_NAMES.get(key, key), "images": count}
-                      for key, count in sorted(counts.items(), key=lambda x: -x[1])]}
+    # The catalog is global now: every registered shop is selectable even if
+    # its imported folder is empty.
+    for shop_id in SHOP_NAMES:
+        counts.setdefault(shop_id, 0)
+    return {"items": [{"shop_id": key, "name": SHOP_NAMES.get(key, key), "images": counts[key]}
+                      for key in sorted(counts, key=lambda x: (-counts[x], SHOP_NAMES.get(x, x)))]}
 
 
 @app.get("/api/v1/main-images/facets")
