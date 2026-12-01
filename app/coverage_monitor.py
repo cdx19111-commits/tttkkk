@@ -24,6 +24,13 @@ router = APIRouter(prefix="/api/v1", tags=["coverage-monitor"])
 POOL_PATH = Path(os.getenv("GAIA_MODEL_POOL_PATH", "/app/gaia_runtime/gaia_model_pool.json"))
 ASSET_ROOT = Path(os.getenv("ASSET_ROOT", "/data/v03"))
 ASSET_DB = Path(os.getenv("ASSET_DB", str(Path(os.getenv("ASSET_ROOT", "/data/v03")) / "gallery.db")))
+CATEGORY_POOL_ROOT = Path(os.getenv("GAIA_CATEGORY_POOL_ROOT", "/app/gaia_runtime"))
+CATEGORY_POOL_FILES = {
+    "tablet": "gaia_model_pool_tablet.json",
+    "watch": "gaia_model_pool_watch.json",
+    "laptop": "gaia_model_pool_laptop.json",
+}
+CATEGORY_LABELS = {"phone": "手机", "tablet": "平板电脑", "watch": "智能手表", "laptop": "笔记本"}
 
 
 def _db():
@@ -292,9 +299,26 @@ def asset_pools():
 
 
 @router.get("/coverage-module/model-asset-table")
-def model_asset_table(q: str = "", brand: str = "", model_id: str = "", color: str = "", options: bool = False, offset: int = Query(0, ge=0),
+def model_asset_table(q: str = "", brand: str = "", model_id: str = "", color: str = "", options: bool = False,
+                      category: str = "phone", offset: int = Query(0, ge=0),
                       limit: int = Query(25, ge=1, le=100)):
-    """One row per Gaia model, using the existing trusted white coverage rules."""
+    """One row per model: 型号在前，其余字段（含图片）都是该型号的参数。
+
+    phone 继续使用既有 A 级白底覆盖口径；tablet / watch / laptop 读取各自
+    的 Gaia 只读型号池，图片取当前已发布的白底图。
+    """
+    if category not in CATEGORY_LABELS:
+        raise HTTPException(422, f"不支持的品类：{category}")
+    if category == "phone":
+        return _phone_model_table(q=q, brand=brand, model_id=model_id, color=color,
+                                  options=options, offset=offset, limit=limit)
+    return _other_model_table(category=category, q=q, brand=brand, model_id=model_id,
+                              color=color, options=options, offset=offset, limit=limit)
+
+
+def _phone_model_table(*, q: str, brand: str, model_id: str, color: str, options: bool,
+                       offset: int, limit: int) -> dict:
+    """手机：沿用已上线的 A 级白底图 + 型号参数口径。"""
     pool = _pool()
     gallery, excluded = white_pool_rows(_phone_rows())
     by_model = {}
@@ -318,4 +342,154 @@ def model_asset_table(q: str = "", brand: str = "", model_id: str = "", color: s
                       "missing_colors": [color for color in colors if _key(color) not in present],
                       "model_params": model_params_for(mid)})
     return {"total": len(models), "items": items, "gaia_snapshot_at": pool.get("generated_at"),
-            "gallery_mode": "live_read_only", "excluded": excluded}
+            "gallery_mode": "live_read_only", "excluded": excluded, "category": "phone",
+            "image_total": len(gallery), "model_params_available": True}
+
+
+def _display_brand(value: object) -> str:
+    """Gaia 品牌名去掉括号里的英文，和图片目录品牌对齐（华为（HUAWEI）→ 华为）。"""
+    text = str(value or "").strip()
+    return re.sub(r"[（(][^（）()]*[）)]", "", text).strip() or text
+
+
+def _category_pool(category: str) -> dict:
+    if category == "phone":
+        return _pool()
+    path = CATEGORY_POOL_ROOT / CATEGORY_POOL_FILES[category]
+    return read_gaia_pool(path)
+
+
+def _effective_colors(model: dict) -> list[str]:
+    """有「是否双维成色=是」的颜色时只用这些颜色，否则保持原样。"""
+    dual = model.get("colors_dual_yes")
+    colors = dual if model.get("has_dual_yes") and isinstance(dual, list) and dual else model.get("colors")
+    return list(dict.fromkeys(str(c).strip() for c in (colors or []) if str(c).strip()))
+
+
+def _category_visible_rows(category: str) -> list[dict]:
+    """当前前台可见的非手机白底图：白底用途 + 已发布。"""
+    conn = _db()
+    try:
+        rows = [dict(row) for row in conn.execute(
+            "select * from image_assets where lower(category)=? "
+            "and lower(coalesce(asset_kind,''))='white' "
+            "and lower(coalesce(publish_state,''))='published'", (category,))]
+    finally:
+        conn.close()
+    return rows
+
+
+def _image_entry(row: dict) -> dict:
+    color = str(row.get("standard_color") or row.get("gaia_color") or row.get("official_color") or "").strip()
+    return {"id": row["id"], "color": color,
+            "thumb_url": f"/api/v1/images/{row['id']}/file?w=160",
+            "file_url": f"/api/v1/images/{row['id']}/file"}
+
+
+def _category_model_items(category: str) -> tuple[list[dict], str, int]:
+    """把 Gaia 型号池和图片按型号汇总；未关联 Gaia 的图片单独成行。"""
+    pool = _category_pool(category)
+    rows = _category_visible_rows(category)
+    by_model: dict[str, dict] = {}
+    by_dir: dict[str, dict] = {}
+    for row in rows:
+        image = _image_entry(row)
+        mid = str(row.get("model_id") or "").strip()
+        if mid:
+            bucket = by_model.setdefault(mid, {
+                "brand": _display_brand(row.get("display_brand") or row.get("brand_dir")),
+                "model": str(row.get("model_name") or row.get("model_dir") or "").strip(),
+                "images": [],
+            })
+            bucket["images"].append(image)
+        else:
+            name = str(row.get("model_dir") or "").strip()
+            if not name:
+                continue
+            bucket = by_dir.setdefault(name, {
+                "brand": _display_brand(row.get("display_brand") or row.get("brand_dir")),
+                "model": name,
+                "images": [],
+            })
+            bucket["images"].append(image)
+
+    items: list[dict] = []
+    seen: set[str] = set()
+    for model in pool.get("models", []):
+        mid = str(model.get("model_id") or "").strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        colors = _effective_colors(model)
+        images = by_model.get(mid, {}).get("images", [])
+        present = {_key(image["color"]) for image in images if image["color"]}
+        items.append({
+            "model_id": mid,
+            "model": str(model.get("model") or "").strip(),
+            "brand": _display_brand(model.get("brand")),
+            "category": category,
+            "category_label": CATEGORY_LABELS[category],
+            "colors": colors,
+            "images": images,
+            "missing_colors": [c for c in colors if _key(c) not in present],
+            "model_params": [],
+            "unlinked": False,
+        })
+    # 图片有 model_id、但该型号不在当前池里的兜底行，避免图片凭空消失。
+    for mid, bucket in by_model.items():
+        if mid in seen:
+            continue
+        items.append({
+            "model_id": mid, "model": bucket["model"], "brand": bucket["brand"],
+            "category": category, "category_label": CATEGORY_LABELS[category],
+            "colors": [], "images": bucket["images"], "missing_colors": [],
+            "model_params": [], "unlinked": False,
+        })
+    for name, bucket in by_dir.items():
+        items.append({
+            "model_id": "", "model": name, "brand": bucket["brand"],
+            "category": category, "category_label": CATEGORY_LABELS[category],
+            "colors": [], "images": bucket["images"], "missing_colors": [],
+            "model_params": [], "unlinked": True, "option_id": f"dir:{name}",
+        })
+    items.sort(key=lambda item: (_key(item["brand"]), _key(item["model"]), item["model_id"]))
+    return items, str(pool.get("generated_at") or ""), len(rows)
+
+
+def _other_model_table(*, category: str, q: str, brand: str, model_id: str, color: str,
+                       options: bool, offset: int, limit: int) -> dict:
+    items, snapshot_at, image_total = _category_model_items(category)
+    if options:
+        return {"options": [{"model_id": item.get("option_id") or item["model_id"],
+                             "brand": item["brand"], "model": item["model"],
+                             "colors": item["colors"]} for item in items]}
+    needle = _key(q)
+    brand_key = _key(brand)
+    color_key = _key(color)
+    filtered = []
+    for item in items:
+        if brand_key and _key(item["brand"]) != brand_key:
+            continue
+        if model_id:
+            if model_id.startswith("dir:"):
+                if not item.get("unlinked") or item["model"] != model_id[4:]:
+                    continue
+            elif item["model_id"] != model_id:
+                continue
+        if color_key:
+            owns = {_key(c) for c in item["colors"]} | {_key(image["color"]) for image in item["images"]}
+            if color_key not in owns:
+                continue
+        if needle:
+            haystack = _key(" ".join([
+                item["brand"], item["model"], item["model_id"],
+                " ".join(item["colors"]),
+                " ".join(image["color"] for image in item["images"]),
+            ]))
+            if needle not in haystack:
+                continue
+        filtered.append(item)
+    return {"total": len(filtered), "items": filtered[offset:offset + limit],
+            "gaia_snapshot_at": snapshot_at, "gallery_mode": "live_read_only",
+            "category": category, "category_label": CATEGORY_LABELS[category],
+            "image_total": image_total, "model_params_available": False}

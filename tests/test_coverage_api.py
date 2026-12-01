@@ -180,3 +180,52 @@ def test_model_table_keeps_full_models_and_strict_color_coverage(monkeypatch):
     assert [image['id'] for image in row['images']] == ['white-a']
     assert row['model_params'][0]['value'] == 'test'
     assert coverage_monitor.model_asset_table(q='does-not-exist', offset=0, limit=25)['total'] == 0
+
+
+def test_model_table_supports_tablet_watch_laptop(tmp_path, monkeypatch):
+    """非手机品类：型号为第一维度，品牌/颜色/图片都是该型号的参数。"""
+    pool = {
+        "schema_version": 1,
+        "generated_at": "tablet-snapshot",
+        "models": [
+            {"model_id": "t1", "brand": "华为（HUAWEI）", "model": "华为 MatePad Test",
+             "colors": ["白色", "黑色"], "colors_dual_yes": [], "has_dual_yes": False},
+            {"model_id": "t2", "brand": "Apple", "model": "iPad Test",
+             "colors": [], "colors_dual_yes": [], "has_dual_yes": False},
+        ],
+    }
+    (tmp_path / "gaia_model_pool_tablet.json").write_text(json.dumps(pool, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(coverage_monitor, "CATEGORY_POOL_ROOT", tmp_path)
+
+    conn = sqlite3.connect(DB)
+    conn.execute("alter table image_assets add column gaia_color text")
+    conn.execute("alter table image_assets add column model_dir text")
+    conn.execute("alter table image_assets add column brand_dir text")
+    conn.executemany("insert into image_assets values(?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+        ("t-img-1", "tablet", "t1", "白色", "B", "white", "白底图", "feishu_white", "published", "已匹配", "", "", "华为"),
+        ("t-img-2", "tablet", "t1", "", "B", "white", "白底图", "feishu_white", "published", "已匹配", "白色", "", "华为"),
+        ("t-img-3", "tablet", "", "", "B", "white", "白底图", "feishu_white", "published", "待处理", "", "华为 擎云 C5", "华为"),
+    ])
+    conn.commit()
+    conn.close()
+
+    result = coverage_monitor.model_asset_table(category="tablet", q="", offset=0, limit=25)
+    assert result["category"] == "tablet"
+    assert result["total"] == 3
+    by_model = {item["model"]: item for item in result["items"]}
+    matepad = by_model["华为 MatePad Test"]
+    assert matepad["brand"] == "华为"
+    assert matepad["colors"] == ["白色", "黑色"]
+    assert matepad["missing_colors"] == ["黑色"]
+    assert [image["id"] for image in matepad["images"]] == ["t-img-1", "t-img-2"]
+    assert matepad["model_params"] == []
+    unlinked = by_model["华为 擎云 C5"]
+    assert unlinked["unlinked"] is True and unlinked["colors"] == []
+
+    options = coverage_monitor.model_asset_table(category="tablet", options=True, offset=0, limit=25)["options"]
+    assert "dir:华为 擎云 C5" in [option["model_id"] for option in options]
+    assert coverage_monitor.model_asset_table(category="tablet", brand="华为", offset=0, limit=25)["total"] == 2
+    assert coverage_monitor.model_asset_table(category="tablet", q="matepad", offset=0, limit=25)["total"] == 1
+    with pytest.raises(HTTPException) as error:
+        coverage_monitor.model_asset_table(category="camera", offset=0, limit=25)
+    assert error.value.status_code == 422
