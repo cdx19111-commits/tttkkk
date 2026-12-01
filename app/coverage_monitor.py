@@ -330,6 +330,7 @@ def _phone_model_table(*, q: str, brand: str, model_id: str, color: str, options
     if options:
         return {"options": [{"model_id":str(m["model_id"]),"brand":m.get("brand", ""),"model":m.get("model", ""),"colors":m.get("colors", [])} for m in pool["models"]]}
     models = [m for m in models if (not brand or m.get("brand") == brand) and (not model_id or str(m["model_id"]) == model_id) and (not color or color in m.get("colors", []))]
+    visible_images = sum(len(by_model.get(str(m["model_id"]), [])) for m in models)
     items = []
     for model in models[offset:offset + limit]:
         mid = str(model["model_id"])
@@ -343,7 +344,8 @@ def _phone_model_table(*, q: str, brand: str, model_id: str, color: str, options
                       "model_params": model_params_for(mid)})
     return {"total": len(models), "items": items, "gaia_snapshot_at": pool.get("generated_at"),
             "gallery_mode": "live_read_only", "excluded": excluded, "category": "phone",
-            "image_total": len(gallery), "model_params_available": True}
+            "image_total": visible_images, "category_image_total": len(gallery),
+            "model_params_available": True}
 
 
 def _display_brand(value: object) -> str:
@@ -481,15 +483,17 @@ def _other_model_table(*, category: str, q: str, brand: str, model_id: str, colo
             if color_key not in owns:
                 continue
         if needle:
-            haystack = _key(" ".join([
-                item["brand"], item["model"], item["model_id"],
-                " ".join(item["colors"]),
-                " ".join(image["color"] for image in item["images"]),
-            ]))
-            if needle not in haystack:
+            # 逐字段匹配，避免「型号 + 型号 ID」拼起来产生跨字段误命中
+            # （例如 WATCH FIT 3 曾命中 联想 Watch Fit + ID 32801）。
+            fields = [item["brand"], item["model"], item["model_id"],
+                      item["brand"] + item["model"],
+                      *item["colors"], *(image["color"] for image in item["images"])]
+            if not any(needle in _key(field) for field in fields if field):
                 continue
         filtered.append(item)
     return {"total": len(filtered), "items": filtered[offset:offset + limit],
             "gaia_snapshot_at": snapshot_at, "gallery_mode": "live_read_only",
             "category": category, "category_label": CATEGORY_LABELS[category],
-            "image_total": image_total, "model_params_available": False}
+            "image_total": sum(len(item["images"]) for item in filtered),
+            "category_image_total": image_total,
+            "model_params_available": False}

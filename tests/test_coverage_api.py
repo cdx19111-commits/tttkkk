@@ -224,8 +224,26 @@ def test_model_table_supports_tablet_watch_laptop(tmp_path, monkeypatch):
 
     options = coverage_monitor.model_asset_table(category="tablet", options=True, offset=0, limit=25)["options"]
     assert "dir:华为 擎云 C5" in [option["model_id"] for option in options]
-    assert coverage_monitor.model_asset_table(category="tablet", brand="华为", offset=0, limit=25)["total"] == 2
+    huawei = coverage_monitor.model_asset_table(category="tablet", brand="华为", offset=0, limit=25)
+    assert huawei["total"] == 2
+    assert huawei["image_total"] == 3 and huawei["category_image_total"] == 3
+    single = coverage_monitor.model_asset_table(category="tablet", model_id="t1", offset=0, limit=25)
+    assert single["total"] == 1 and single["image_total"] == 2 and single["category_image_total"] == 3
     assert coverage_monitor.model_asset_table(category="tablet", q="matepad", offset=0, limit=25)["total"] == 1
     with pytest.raises(HTTPException) as error:
         coverage_monitor.model_asset_table(category="camera", offset=0, limit=25)
     assert error.value.status_code == 422
+
+
+def test_non_phone_search_does_not_join_model_and_model_id(tmp_path, monkeypatch):
+    pool = {"generated_at": "watch-snapshot", "models": [
+        {"model_id": "w1", "brand": "华为", "model": "华为 WATCH FIT 3",
+         "colors": ["黑色"], "colors_dual_yes": [], "has_dual_yes": False},
+        {"model_id": "32801", "brand": "联想", "model": "联想 Watch Fit",
+         "colors": ["银色"], "colors_dual_yes": [], "has_dual_yes": False},
+    ]}
+    (tmp_path / "gaia_model_pool_watch.json").write_text(json.dumps(pool, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(coverage_monitor, "CATEGORY_POOL_ROOT", tmp_path)
+    result = coverage_monitor.model_asset_table(category="watch", q="WATCH FIT 3", offset=0, limit=25)
+    assert [item["model"] for item in result["items"]] == ["华为 WATCH FIT 3"]
+    assert result["image_total"] == 0 and result["category_image_total"] == 0
