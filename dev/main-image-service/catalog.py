@@ -54,14 +54,27 @@ def brand_group(value: str) -> str:
     return key
 
 
-def orientation_ok(category: str, size: tuple[int, int]) -> bool:
-    """A product cutout should not be a side view or a flat-lay strip."""
+_FOLDABLE_MARKERS = (
+    "duo", "fold", "flip", "trifold", "tri-fold", "mate x", "pura x",
+    "magic v", "razr", "pocket", "w22", "w23", "w24", "折叠", "折叠屏",
+)
+
+
+def orientation_ok(category: str, size: tuple[int, int], model_name: str = "") -> bool:
+    """A product cutout should not be a side view or a flat-lay strip.
+
+    Foldables and tri-folds are legitimately much wider than a normal phone
+    when opened.  Only those model names get the wider phone ratio; ordinary
+    phones keep the strict portrait gate so side-view shots are still rejected.
+    """
     width, height = size
     if not width or not height:
         return False
     ratio = width / height
     if category == "phone":
-        return 0.30 <= ratio <= 1.08
+        folded = any(marker in str(model_name or "").casefold()
+                     for marker in _FOLDABLE_MARKERS)
+        return 0.30 <= ratio <= (2.60 if folded else 1.08)
     if category == "tablet":
         return 0.55 <= ratio <= 1.65
     if category == "watch":

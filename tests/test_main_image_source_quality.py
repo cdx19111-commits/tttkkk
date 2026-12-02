@@ -15,6 +15,9 @@ def test_phone_orientation_rejects_side_view_and_flat_lay():
     assert not orientation_ok("phone", (920, 813))   # two phones / landscape
     assert orientation_ok("phone", (784, 1602))      # normal portrait phone
     assert orientation_ok("phone", (514, 681))       # foldable portrait
+    assert orientation_ok("phone", (642, 470), "iPhone Duo")   # opened foldable
+    assert orientation_ok("phone", (900, 400), "Mate XT 非凡大师")
+    assert not orientation_ok("phone", (642, 470), "iPhone 15")  # side view stays rejected
 
 
 def test_tablet_allows_landscape_product():

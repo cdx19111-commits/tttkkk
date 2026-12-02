@@ -101,6 +101,28 @@ def _prune_backups() -> None:
         pass
 
 
+def _record_generation_failure(conn: sqlite3.Connection, target: Target, error: str) -> None:
+    """Make a failed first attempt visible instead of leaving the card "missing"."""
+    try:
+        existing = conn.execute(
+            "select model_key from generated_mains where shop_id=? and model_key=?",
+            (target.shop_id, target.key)).fetchone()
+        if existing:
+            conn.execute("""update generated_mains set error=?, updated_at=?
+                where shop_id=? and model_key=?""",
+                (error, now(), target.shop_id, target.key))
+        else:
+            conn.execute("""insert into generated_mains
+                (shop_id, model_key, model_name, template_key, status, error,
+                 generated_at, updated_at)
+                values (?,?,?,?,'failed',?,'',?)""",
+                (target.shop_id, target.key, target.model_name,
+                 target.template_key, error, now()))
+        conn.commit()
+    except Exception:
+        pass
+
+
 def _run_daily(shop_ids: list[str]) -> dict:
     if not RUN_LOCK.acquire(blocking=False):
         SCHEDULE_STATE.update(last_status="busy", last_run=now())
@@ -142,6 +164,8 @@ def _run_daily(shop_ids: list[str]) -> dict:
                     except Exception as exc:
                         status = "failed"
                         error = f"{type(exc).__name__}: {exc}"
+                    if status == "failed":
+                        _record_generation_failure(conn, target, error)
                     local[status if status in local else "failed"] += 1
                     try:
                         conn.execute("""insert into run_items
@@ -270,7 +294,8 @@ def init_db() -> None:
               model_name text, asset_id text, source_path text, source_sha text,
               template_id integer, template_version integer, template_revision integer not null default 0,
               template_key text, output_path text, output_sha text, old_path text, backup_path text,
-              status text, error text, generated_at text, updated_at text,
+              status text, error text, source_warning text not null default '',
+              generated_at text, updated_at text,
               primary key (shop_id, model_key)
             );
             create table if not exists runs(
@@ -299,6 +324,8 @@ def init_db() -> None:
         generated_cols = {row[1] for row in conn.execute("pragma table_info(generated_mains)")}
         if "template_revision" not in generated_cols:
             conn.execute("alter table generated_mains add column template_revision integer not null default 0")
+        if "source_warning" not in generated_cols:
+            conn.execute("alter table generated_mains add column source_warning text not null default ''")
         # Existing images were generated before revision tracking. Backfill them
         # to their current template revision so the first upgraded nightly run
         # does not rewrite the entire library.
@@ -502,7 +529,8 @@ def choose_source(conn: sqlite3.Connection, target: Target):
         where shop_id=? and model_key=?""", (target.shop_id, target.key)).fetchone()
     ordered = sorted(target.sources,
                      key=lambda item: item.asset_id != (saved["asset_id"] if saved else ""))
-    candidates = []
+    usable = []
+    oriented = []
     for source in ordered:
         path = REAL_V03 / source.local_path
         if not path.is_file():
@@ -513,19 +541,27 @@ def choose_source(conn: sqlite3.Connection, target: Target):
             continue
         if stats["largest_ratio"] < 0.02:
             continue
-        if not orientation_ok(target.category, stats["cropped_size"]):
-            continue
-        candidates.append((source, cutout, stats, foreground_luminance(cutout)))
-    if not candidates:
-        raise RuntimeError("没有方向合格的可用白底源图（需要竖版正面/背面商品图）")
+        item = (source, cutout, stats, foreground_luminance(cutout))
+        usable.append(item)
+        if orientation_ok(target.category, stats["cropped_size"], target.model_name):
+            oriented.append(item)
+    if not usable:
+        raise RuntimeError("没有可用的白底源图（文件不存在、无法抠图或主体过小）")
+    # Business decision: side/oblique product photos are allowed.  Prefer a
+    # proper front/back orientation, but fall back to any usable white source
+    # instead of failing the whole model.
+    warning = "" if oriented else "斜图/侧视图"
+    candidates = oriented or usable
     if saved:
         for source, cutout, stats, _ in candidates:
             if source.asset_id == saved["asset_id"]:
-                return source, cutout, stats, "沿用已选源图"
+                return source, cutout, stats, "沿用已选源图", warning
     black = [item for item in candidates if is_black(item[0].color)]
     selected = sorted(black or candidates, key=lambda item: (item[3], item[0].asset_id))[0]
     reason = "黑色优先" if black else "深色优先"
     source, cutout, stats, _ = selected
+    if warning:
+        reason = warning
     conn.execute("""insert into model_sources
         (shop_id, model_key, asset_id, color, source_path, source_sha, selection_reason, updated_at)
         values (?,?,?,?,?,?,?,?)
@@ -536,7 +572,7 @@ def choose_source(conn: sqlite3.Connection, target: Target):
         (target.shop_id, target.key, source.asset_id, source.color, source.local_path,
          sha256(REAL_V03 / source.local_path), reason, now()))
     conn.commit()
-    return source, cutout, stats, reason
+    return source, cutout, stats, reason, warning
 
 
 def display_model_name(target: Target) -> str:
@@ -600,7 +636,7 @@ def generate_one(conn: sqlite3.Connection, target: Target, force: bool, run_id: 
                 and previous["template_version"] == template["version"] \
                 and previous["template_revision"] == template["revision"]:
             return {**dict(previous), "_skipped": True}
-    source, cutout, stats, reason = choose_source(conn, target)
+    source, cutout, stats, reason, warning = choose_source(conn, target)
     template_cfg = json.loads(template["config_json"])
     template_cfg["template_path"] = template["image_path"]
     cfg = {"global": {"font_path": FONT_PATH, "bg_mode": "white",
@@ -631,7 +667,7 @@ def generate_one(conn: sqlite3.Connection, target: Target, force: bool, run_id: 
     values = dict(
         shop_id=target.shop_id, model_key=target.key, model_name=target.model_name,
         asset_id=source.asset_id, source_path=str(REAL_V03 / source.local_path),
-        source_sha=sha256(REAL_V03 / source.local_path),
+        source_sha=sha256(REAL_V03 / source.local_path), source_warning=warning,
         template_id=template["id"], template_version=template["version"],
         template_revision=template["revision"],
         template_key=target.template_key, output_path=target.existing.local_path,
@@ -684,6 +720,7 @@ def item_payload(conn: sqlite3.Connection, target: Target) -> dict:
         "thumb_url": (f"/api/v1/main-images/output/thumb?shop_id={target.shop_id}&model_key={quote(target.key, safe='')}"
                       if generated and status in {"ok", "stale"} else ""),
         "error": generated["error"] if generated else "",
+        "source_warning": generated["source_warning"] if generated else "",
     }
 
 
@@ -1091,6 +1128,8 @@ def _execute_run(run_id: str, shop_id: str, keys: list[str], force: bool) -> Non
                 except Exception as exc:
                     status = "failed"
                     error = f"{type(exc).__name__}: {exc}"
+                if status == "failed":
+                    _record_generation_failure(conn, target, error)
                 counts["done"] += 1
                 counts["running"] = 0
                 if status in counts:
@@ -1538,7 +1577,7 @@ def product_cutout(model_key: str, shop_id: str = SHOP_ID):
     if not target:
         raise HTTPException(404, "型号不存在")
     with db() as conn:
-        _source, cutout, _stats, _reason = choose_source(conn, target)
+        _source, cutout, _stats, _reason, _warning = choose_source(conn, target)
     from io import BytesIO
     buffer = BytesIO()
     cutout.save(buffer, "PNG")
