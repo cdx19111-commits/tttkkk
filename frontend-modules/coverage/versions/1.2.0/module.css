@@ -1,0 +1,76 @@
+.coverage-panel { width: min(100%, 1840px); max-width: 1840px; margin: 22px auto; padding: clamp(18px, 2vw, 30px); }
+.coverage-page-header { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; padding-bottom: 22px; border-bottom: 1px solid var(--line); }
+.coverage-eyebrow { margin-bottom: 5px; color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: .09em; }
+.coverage-page-header h2 { margin: 0; font-size: clamp(22px, 2vw, 28px); line-height: 1.25; }
+.coverage-page-header p { margin: 7px 0 0; }
+.coverage-scope-switch, .coverage-view-switch { display: inline-flex; gap: 4px; padding: 4px; background: #f0f3f8; border: 1px solid var(--line); border-radius: 10px; flex-shrink: 0; }
+.coverage-scope-switch[hidden] { display: none; }
+.coverage-scope-button, .coverage-view-button { min-height: 36px; padding: 7px 13px; border: 0; border-radius: 7px; color: var(--ink-2); background: transparent; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+.coverage-scope-button.active, .coverage-view-button.active { color: var(--ink); background: white; box-shadow: 0 1px 3px rgba(18,28,45,.12); font-weight: 650; }
+.coverage-scope-button:focus-visible, .coverage-view-button:focus-visible, .coverage-category-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.coverage-category-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 20px; }
+.coverage-category-card { --cat: #2f6fed; --cat-soft: #edf3ff; display: flex; flex-direction: column; gap: 7px; width: 100%; min-width: 0; padding: 17px 18px 15px; border: 1px solid var(--line); border-radius: 13px; color: var(--ink); background: linear-gradient(145deg, #fff 0%, #fbfcff 100%); box-shadow: var(--shadow-sm); font: inherit; text-align: left; cursor: pointer; transition: border-color .15s ease, background .15s ease; }
+.coverage-category-card[data-category="phone"] { --cat: #23845d; --cat-soft: #eaf7ef; }
+.coverage-category-card[data-category="tablet"] { --cat: #a15c00; --cat-soft: #fff5e6; }
+.coverage-category-card[data-category="laptop"] { --cat: #2f6fed; --cat-soft: #edf3ff; }
+.coverage-category-card:hover { border-color: var(--cat); }
+.coverage-category-card.active { border-color: var(--cat); background: linear-gradient(145deg, #fff 0%, var(--cat-soft) 100%); box-shadow: 0 0 0 1px var(--cat), var(--shadow-sm); }
+.coverage-category-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.coverage-category-name { color: var(--ink-2); font-size: 13px; font-weight: 700; }
+.coverage-category-rate { color: var(--cat); font-size: clamp(24px, 2.2vw, 31px); font-weight: 750; letter-spacing: -.04em; line-height: 1; }
+.coverage-category-gap { color: #a83d31; font-size: 15px; font-weight: 700; }
+.coverage-category-bar { display: block; height: 8px; overflow: hidden; border-radius: 999px; background: #e9edf3; }
+.coverage-category-bar i { display: block; height: 100%; min-width: 0; border-radius: inherit; background: var(--cat); transition: width .25s ease; }
+.coverage-category-meta { color: var(--ink-3); font-size: 11px; }
+.coverage-category-note { color: var(--ink-3); font-size: 10.5px; line-height: 1.45; }
+.coverage-freshness { margin: 10px 2px 0; font-size: 11px; }
+
+.coverage-list-section { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line-soft); }
+.coverage-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+.coverage-list-heading h3 { margin: 0; font-size: 16px; }
+.coverage-list-heading p { margin: 4px 0 0; font-size: 12px; }
+.coverage-list-heading .coverage-view-switch { margin-left: auto; }
+.coverage-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 15px 0 10px; }
+.coverage-toolbar input { width: min(420px, 100%); min-height: 38px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+.coverage-toolbar #coveragePageInfo { margin-left: auto; text-align: right; font-size: 12px; white-space: nowrap; }
+.missing-table-wrap { max-height: 64vh; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.missing-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.missing-table th, .missing-table td { padding: 9px 10px; border-bottom: 1px solid var(--line-soft); text-align: left; vertical-align: top; }
+.missing-table th { position: sticky; top: 0; z-index: 1; color: var(--ink-3); background: #f7f9fc; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.missing-table tbody tr:last-child td { border-bottom: 0; }
+.missing-table tbody tr:hover { background: #fbfcff; }
+.missing-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
+.missing-error { margin-top: 10px; padding: 10px 12px; border: 1px solid #f0d5d2; border-radius: 8px; color: var(--err); background: var(--err-bg); font-size: 12px; }
+.coverage-pool-details { margin-top: 22px; padding: 15px 17px; border: 1px solid var(--line); border-radius: 10px; background: #fbfcfe; }
+.coverage-pool-details summary { color: var(--ink-2); font-size: 13px; font-weight: 650; cursor: pointer; }
+.coverage-pool-details > p { margin: 8px 0 0; font-size: 11px; }
+.coverage-pools { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: 8px; margin-top: 12px; }
+.pool-chip { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 11px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+.pool-chip b { display: flex; justify-content: space-between; gap: 8px; color: var(--ink-2); font-size: 12px; }
+.pool-chip b span { color: var(--ink); font-size: 13px; white-space: nowrap; }
+.pool-chip small { color: var(--ink-3); font-size: 10px; line-height: 1.45; }
+.coverage-footnote { margin: 17px 2px 0; color: var(--ink-3); font-size: 11px; line-height: 1.6; }
+
+.coverage-upload-trigger { border: 1px solid #b7c7e5; border-radius: 6px; padding: 6px 10px; color: #234f9b; background: #f4f7fd; font-weight: 650; cursor: pointer; white-space: nowrap; }
+.coverage-upload-trigger:hover { background: #e8effb; }
+.coverage-upload-dialog { width: min(680px, calc(100vw - 32px)); max-height: min(86vh, 820px); padding: 24px; border: 1px solid var(--line); border-radius: 14px; color: var(--ink); box-shadow: 0 20px 70px #10182840; }
+.coverage-upload-dialog::backdrop { background: #10182880; }
+.coverage-upload-dialog h3 { margin: 0 40px 16px 0; }
+.coverage-upload-close { position: absolute; top: 12px; right: 14px; }
+.coverage-upload-close button { border: 0; background: transparent; color: var(--ink-3); font-size: 25px; cursor: pointer; }
+.coverage-upload-context { max-height: 38vh; overflow: auto; padding: 12px; border-radius: 8px; background: #f6f8fb; font-size: 13px; }
+.coverage-upload-context p { margin: 4px 0 9px; }
+.coverage-upload-context ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; margin: 6px 0 12px; padding-left: 20px; }
+.coverage-upload-warning { color: #8b4a00; }
+.coverage-upload-quality-hint { color: var(--ink-2); font-size: 12px; line-height: 1.6; }
+.coverage-upload-file { display: block; margin-top: 16px; font-size: 13px; font-weight: 650; }
+.coverage-upload-file input { display: block; margin-top: 8px; width: 100%; }
+.coverage-upload-preview { display: block; max-width: min(100%, 320px); max-height: 260px; margin-top: 14px; object-fit: contain; border: 1px solid var(--line); border-radius: 8px; }
+.coverage-upload-status { min-height: 22px; color: var(--ink-2); font-size: 12px; overflow-wrap: anywhere; }
+.coverage-upload-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 12px; }
+
+@media (max-width: 1000px) { .coverage-panel { width: 100%; } .coverage-category-grid { grid-template-columns: 1fr; } }
+@media (max-width: 760px) { .coverage-page-header, .coverage-list-heading { align-items: stretch; flex-direction: column; } .coverage-scope-switch { width: fit-content; max-width: 100%; } .coverage-list-heading .coverage-view-switch { margin-left: 0; width: fit-content; max-width: 100%; } }
+@media (max-width: 520px) { .coverage-panel { padding: 15px; } .coverage-scope-button, .coverage-view-button { padding-inline: 9px; font-size: 12px; } .coverage-category-card { padding: 15px; } .coverage-toolbar { align-items: stretch; flex-direction: column; } .coverage-toolbar #coveragePageInfo { margin-left: 0; text-align: left; } }
+@media (max-width: 600px) { .coverage-upload-dialog { padding: 18px; } .coverage-upload-context ul { grid-template-columns: 1fr; } }

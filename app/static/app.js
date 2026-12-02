@@ -11,12 +11,6 @@ function toast(msg, ok = true) {
   el.textContent = msg; el.className = 'toast' + (ok ? '' : ' err'); el.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
 }
-async function loadInfo() {
-  const r = await fetch('/api/v1/images-overview'); if (!r.ok) return;
-  const d = await r.json();
-  const rows = [['系统名称','商品图库 · 图片资产库'],['版本','V2.1（统一图库）'],['图片总量',`${fmtNum(d.total)} 张`],['品牌 / 型号 / 颜色',`${fmtNum(d.brands)} / ${fmtNum(d.models)} / ${fmtNum(d.colors)}`],['数据来源','飞书云盘「白底图库」+ 拍拍盖亚标准商品数据'],['访问控制','服务端 Session 登录']];
-  $('infoList').innerHTML = rows.map(([k,v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
-}
 /* ---------- 业务决策台：A/B/C 图片池 ---------- */
 const poolDesk = { pool: 'A', offset: 0, limit: 40, total: 0, rows: [], current: null, busy: false, seq: 0 };
 const poolRules = {
@@ -113,7 +107,6 @@ async function movePoolAsset(id, targetPool, reason, color = '') {
 
 
 const VIEW_META = {
-  info: ['系统基础信息', '运行状态、数据规模与接口说明'],
   'module-error': ['图库模块加载失败', '请刷新页面或联系管理员'],
   decisions: ['业务决策台', 'A / B / C 图片池与规则'],
 };
@@ -142,7 +135,8 @@ async function loadFeatureModules() {
       icon.textContent = meta.icon || '◇';
       nav.append(icon, document.createTextNode(` ${meta.nav_label || meta.title}`));
       nav.addEventListener('click', () => switchView(meta.id));
-      $('module-nav-items').append(nav);
+      const navHost = meta.nav_group === 'support' ? $('support-nav-items') : $('module-nav-items');
+      (navHost || $('module-nav-items')).append(nav);
       view = document.createElement('section');
       view.className = 'view';
       view.id = `view-${meta.id}`;
@@ -185,7 +179,6 @@ function switchView(name) {
   $('pageSub').textContent = sub;
   if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
   $('q').style.display = name === 'white-gallery' ? '' : 'none';
-  if (name === 'info') loadInfo();
   if (name === 'decisions') loadPoolDesk(true);
   featureModules.get(name)?.activate?.();
   $('sidebar').classList.remove('open');
