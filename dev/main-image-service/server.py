@@ -17,6 +17,8 @@ import threading
 import time
 import uuid
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -62,9 +64,9 @@ SHOP_NAMES = {
     "208501840": "返航新生二手手机旗舰店",
 }
 TZ = ZoneInfo("Asia/Shanghai")
-AUTO_ENABLED = os.getenv("MAIN_IMAGE_AUTO_ENABLED", "0") == "1"
+AUTO_ENABLED = os.getenv("MAIN_IMAGE_AUTO_ENABLED", "1") == "1"
 AUTO_TIME = os.getenv("MAIN_IMAGE_AUTO_TIME", "02:30")
-AUTO_SHOPS = [x.strip() for x in os.getenv("MAIN_IMAGE_AUTO_SHOPS", SHOP_ID).split(",") if x.strip()]
+AUTO_SHOPS = [x.strip() for x in os.getenv("MAIN_IMAGE_AUTO_SHOPS", ",".join(SHOP_NAMES)).split(",") if x.strip()]
 GALLERY_WRITE = os.getenv("MAIN_IMAGE_GALLERY_WRITE", "auto")
 SCHEDULE_LOCK = threading.Lock()
 SCHEDULE_STATE = {"enabled": AUTO_ENABLED, "time": AUTO_TIME, "shops": AUTO_SHOPS,
@@ -80,12 +82,31 @@ def _next_run(now: datetime | None = None) -> datetime:
     return target
 
 
+def _prune_backups() -> None:
+    """Keep only the newest N run backup directories (generated images only)."""
+    try:
+        keep = int(os.getenv("MAIN_IMAGE_BACKUP_KEEP_RUNS", "14"))
+    except ValueError:
+        keep = 14
+    if keep <= 0 or not SERVICE_BACKUP.is_dir():
+        return
+    try:
+        runs = sorted(
+            (p for p in SERVICE_BACKUP.iterdir() if p.is_dir()),
+            key=lambda p: p.stat().st_mtime, reverse=True,
+        )
+        for old in runs[keep:]:
+            shutil.rmtree(old, ignore_errors=True)
+    except Exception:
+        pass
+
+
 def _run_daily(shop_ids: list[str]) -> dict:
     if not RUN_LOCK.acquire(blocking=False):
         SCHEDULE_STATE.update(last_status="busy", last_run=now())
         return {"ok": 0, "failed": 0, "skipped": 0, "busy": True}
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-sched"
-    counts = {"ok": 0, "failed": 0, "skipped": 0}
+    totals = {"ok": 0, "failed": 0, "skipped": 0}
     with SCHEDULE_LOCK:
         SCHEDULE_STATE.update(running=True, last_status="running")
     try:
@@ -93,31 +114,104 @@ def _run_daily(shop_ids: list[str]) -> dict:
             conn.execute("insert into runs(run_id,scope,started_at,status,counts_json) values (?,?,?,?,?)",
                          (run_id, ",".join(shop_ids), now(), "running", "{}"))
             conn.commit()
-            for shop_id in shop_ids:
+
+        def run_one_shop(shop_id: str) -> dict:
+            local = {"ok": 0, "failed": 0, "skipped": 0}
+            conn = db()
+            try:
                 for target in targets(shop_id):
+                    # The nightly job is A-grade only. B-grade tablet/watch
+                    # targets remain available for explicit on-demand runs.
+                    a_sources = [source for source in target.sources
+                                 if getattr(source, "quality", "A") == "A"]
+                    if not a_sources:
+                        local["skipped"] += 1
+                        continue
+                    if len(a_sources) != len(target.sources):
+                        target = replace(target, sources=a_sources)
+                    status, error = "failed", ""
                     try:
                         result = generate_one(conn, target, False, run_id)
                         if result.get("_skipped"):
-                            counts["skipped"] += 1
+                            status = "skipped"
                         elif result.get("status") == "ok":
-                            counts["ok"] += 1
+                            status = "ok"
                         else:
-                            counts["failed"] += 1
+                            status = "failed"
+                            error = str(result.get("error") or "")
+                    except Exception as exc:
+                        status = "failed"
+                        error = f"{type(exc).__name__}: {exc}"
+                    local[status if status in local else "failed"] += 1
+                    try:
+                        conn.execute("""insert into run_items
+                            (run_id, shop_id, model_key, model_name, status, error, updated_at)
+                            values (?,?,?,?,?,?,?)
+                            on conflict(run_id,shop_id,model_key) do update set
+                              status=excluded.status,error=excluded.error,updated_at=excluded.updated_at""",
+                            (run_id, shop_id, target.key, target.model_name,
+                             status, error, now()))
+                        conn.commit()
                     except Exception:
-                        counts["failed"] += 1
+                        pass
+            finally:
+                conn.close()
+            return local
+
+        try:
+            workers = int(os.getenv("MAIN_IMAGE_AUTO_WORKERS", "2"))
+        except ValueError:
+            workers = 2
+        workers = max(1, min(6, workers))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(run_one_shop, shop_id): shop_id for shop_id in shop_ids}
+            for future in as_completed(futures):
+                try:
+                    local = future.result()
+                except Exception:
+                    local = {"ok": 0, "failed": 1, "skipped": 0}
+                for key in totals:
+                    totals[key] += local.get(key, 0)
+                try:
+                    with db() as conn:
+                        conn.execute("update runs set counts_json=? where run_id=?",
+                                     (json.dumps(totals, ensure_ascii=False), run_id))
+                        conn.commit()
+                except Exception:
+                    pass
+        with db() as conn:
             conn.execute("update runs set finished_at=?, status='done', counts_json=? where run_id=?",
-                         (now(), json.dumps(counts, ensure_ascii=False), run_id))
+                         (now(), json.dumps(totals, ensure_ascii=False), run_id))
             conn.commit()
         SCHEDULE_STATE.update(last_status="done", last_run=now(), running=False)
     except Exception as exc:
         SCHEDULE_STATE.update(last_status=f"failed: {type(exc).__name__}", last_run=now(), running=False)
+        try:
+            with db() as conn:
+                conn.execute("update runs set finished_at=?, status='failed', counts_json=? where run_id=?",
+                             (now(), json.dumps(totals, ensure_ascii=False), run_id))
+                conn.commit()
+        except Exception:
+            pass
     finally:
         RUN_LOCK.release()
-    return counts
+        _prune_backups()
+    return totals
 
 
 def _scheduler_loop() -> None:
+    # If the service starts after today's scheduled time, do not immediately
+    # start a full nightly run.  A short grace window still catches a restart
+    # around the scheduled minute.
     last_run_date = ""
+    try:
+        startup = datetime.now(TZ)
+        hour, minute = [int(x) for x in AUTO_TIME.split(":", 1)]
+        today_due = startup.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if startup >= today_due + timedelta(minutes=10):
+            last_run_date = startup.date().isoformat()
+    except Exception:
+        pass
     while True:
         try:
             now = datetime.now(TZ)
@@ -147,7 +241,7 @@ def now() -> str:
 
 def db() -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(SERVICE_DB)
+    conn = sqlite3.connect(SERVICE_DB, timeout=30)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -162,6 +256,7 @@ def init_db() -> None:
               scope text not null, shop_id text not null default '',
               category text not null, name text, image_path text not null,
               config_json text not null, version integer not null default 1,
+              revision integer not null default 1,
               active integer not null default 1, created_at text not null
             );
             create table if not exists model_sources(
@@ -173,8 +268,8 @@ def init_db() -> None:
             create table if not exists generated_mains(
               shop_id text not null, model_key text not null,
               model_name text, asset_id text, source_path text, source_sha text,
-              template_id integer, template_version integer, template_key text,
-              output_path text, output_sha text, old_path text, backup_path text,
+              template_id integer, template_version integer, template_revision integer not null default 0,
+              template_key text, output_path text, output_sha text, old_path text, backup_path text,
               status text, error text, generated_at text, updated_at text,
               primary key (shop_id, model_key)
             );
@@ -198,6 +293,19 @@ def init_db() -> None:
               key text primary key, value text
             );
         """)
+        template_cols = {row[1] for row in conn.execute("pragma table_info(main_templates)")}
+        if "revision" not in template_cols:
+            conn.execute("alter table main_templates add column revision integer not null default 1")
+        generated_cols = {row[1] for row in conn.execute("pragma table_info(generated_mains)")}
+        if "template_revision" not in generated_cols:
+            conn.execute("alter table generated_mains add column template_revision integer not null default 0")
+        # Existing images were generated before revision tracking. Backfill them
+        # to their current template revision so the first upgraded nightly run
+        # does not rewrite the entire library.
+        conn.execute("""update generated_mains
+            set template_revision=coalesce((select revision from main_templates
+                                            where id=generated_mains.template_id), 0)
+            where coalesce(template_revision, 0)=0""")
         existing = conn.execute("select count(*) from main_templates").fetchone()[0]
         if not existing:
             seed_templates(conn)
@@ -230,7 +338,7 @@ def seed_templates(conn: sqlite3.Connection) -> None:
 def template_payload(row: sqlite3.Row) -> dict:
     return {"id": row["id"], "scope": row["scope"], "shop_id": row["shop_id"],
             "category": row["category"], "name": row["name"],
-            "version": row["version"], "active": bool(row["active"]),
+            "version": row["version"], "revision": row["revision"], "active": bool(row["active"]),
             "image_url": f"/api/v1/main-images/templates/{row['id']}/image",
             "config": json.loads(row["config_json"]),
             "created_at": row["created_at"]}
@@ -489,7 +597,8 @@ def generate_one(conn: sqlite3.Connection, target: Target, force: bool, run_id: 
     if previous and previous["status"] == "ok" and not force:
         if Path(SERVICE_V03 / previous["output_path"]).is_file() \
                 and previous["template_id"] == template["id"] \
-                and previous["template_version"] == template["version"]:
+                and previous["template_version"] == template["version"] \
+                and previous["template_revision"] == template["revision"]:
             return {**dict(previous), "_skipped": True}
     source, cutout, stats, reason = choose_source(conn, target)
     template_cfg = json.loads(template["config_json"])
@@ -524,6 +633,7 @@ def generate_one(conn: sqlite3.Connection, target: Target, force: bool, run_id: 
         asset_id=source.asset_id, source_path=str(REAL_V03 / source.local_path),
         source_sha=sha256(REAL_V03 / source.local_path),
         template_id=template["id"], template_version=template["version"],
+        template_revision=template["revision"],
         template_key=target.template_key, output_path=target.existing.local_path,
         output_sha=output_sha, old_path=str(output) if backup else "",
         backup_path=str(backup) if backup else "", status="ok", error="",
@@ -551,7 +661,8 @@ def item_payload(conn: sqlite3.Connection, target: Target) -> dict:
             if not Path(SERVICE_V03 / generated["output_path"]).is_file():
                 status = "missing_file"
             elif template and (generated["template_id"] != template["id"]
-                               or generated["template_version"] != template["version"]):
+                               or generated["template_version"] != template["version"]
+                               or generated["template_revision"] != template["revision"]):
                 status = "stale"
     elif not template:
         status = "no_template"
@@ -1177,7 +1288,7 @@ async def move_template_category(template_id: int, request: Request):
             conn.execute("""update main_templates set active=0
                 where scope=? and shop_id=? and category in (?,?)""",
                 (row["scope"], row["shop_id"], old_category, category))
-        conn.execute("update main_templates set category=? where id=?", (category, template_id))
+        conn.execute("update main_templates set category=?, revision=revision+1 where id=?", (category, template_id))
         if was_active:
             conn.execute("update main_templates set active=1 where id=?", (template_id,))
             nxt = conn.execute("""select id from main_templates
@@ -1383,7 +1494,7 @@ async def set_template_mode(template_id: int, request: Request):
                 cfg.pop("use_original_product", None)
         cfg["template_path"] = row["image_path"]
         cfg = _clamp_template_config(cfg)
-        conn.execute("""update main_templates set config_json=?, active=1
+        conn.execute("""update main_templates set config_json=?, revision=revision+1, active=1
             where id=?""", (json.dumps(cfg, ensure_ascii=False), template_id))
         conn.execute("""update main_templates set active=0
             where scope=? and shop_id=? and category=? and id<>?""",
@@ -1407,8 +1518,11 @@ async def update_template_config(template_id: int, request: Request):
         cfg["product_name"] = {**cfg.get("product_name", {}), **text}
         cfg = _clamp_template_config(cfg)
         cfg["template_path"] = row["image_path"]
-        # 版式调整只更新当前这一条，不再自动创建新版本。
-        conn.execute("""update main_templates set config_json=?, active=1
+        # 版式调整只更新当前这一条，不再自动创建新版本；内容没变时不加
+        # revision，避免每晚无意义地重跑整个品类。
+        changed = json.loads(json.dumps(cfg, ensure_ascii=False)) != json.loads(row["config_json"])
+        revision_sql = "revision=revision+1" if changed else "revision=revision"
+        conn.execute(f"""update main_templates set config_json=?, {revision_sql}, active=1
             where id=?""", (json.dumps(cfg, ensure_ascii=False), template_id))
         conn.execute("""update main_templates set active=0
             where scope=? and shop_id=? and category=? and id<>?""",

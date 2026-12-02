@@ -181,6 +181,21 @@ def load_targets(shop_id: str, wanted: list[str], db_path: Path) -> list[Target]
 _CATEGORY_FOLDERS = {"手机", "平板", "手表", "笔记本", "其他数码"}
 
 
+def _clean_brand(value: str) -> str:
+    """荣耀（honor） -> 荣耀; Apple -> Apple."""
+    return re.sub(r"[（(].*?[)）]", "", str(value or "")).strip()
+
+
+def _brand_display_name(brand: str, group: str = "") -> str:
+    cleaned = _clean_brand(brand)
+    if cleaned:
+        # Keep Chinese display names as-is; map ASCII aliases to canonical labels.
+        if re.search(r"[\u4e00-\u9fff]", cleaned):
+            return cleaned
+        return brands.brand_label(cleaned) or cleaned
+    return brands.brand_label(group) or group
+
+
 def _strip_brand_prefix(name: str, brand: str = "") -> str:
     stem = re.sub(r"\.(png|jpe?g|webp)$", "", str(name or ""), flags=re.I).strip()
     if brand:
@@ -372,8 +387,8 @@ def load_shop_targets(shop_id: str, db_path: Path) -> list[Target]:
             key=lambda x: (x.quality != "A", is_black(x.color), x.color, x.asset_id),
         )[0]
         target_template, category = _template_for(asset_category, group)
-        model_name = _strip_brand_prefix(source.model_name or model_key_value, source.brand)
-        brand_label = source.brand or brands.brand_label(group) or group
+        brand_label = _brand_display_name(source.brand, group)
+        model_name = _strip_brand_prefix(source.model_name or model_key_value, brand_label)
         key_value = target_key(group, model_key_value)
         if key_value in seen_keys:
             key_value = f"{key_value}:{category}"
