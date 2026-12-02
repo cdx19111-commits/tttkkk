@@ -86,3 +86,10 @@ def test_every_shop_gets_global_catalog_and_synthetic_outputs(tmp_path):
     for target in shop_b:
         assert target.existing.item_id.startswith("manual:")
         assert target.existing.source_path.startswith("抖音主图/shop-b/")
+
+
+def test_brand_parentheses_do_not_duplicate_model_brand():
+    assert catalog._brand_display_name("荣耀（honor）") == "荣耀"
+    assert catalog._strip_brand_prefix("荣耀 8X Max", "荣耀") == "8X Max"
+    assert catalog._strip_brand_prefix("荣耀 50", "荣耀") == "50"
+    assert catalog._brand_display_name("小米（xiaomi）") == "小米"

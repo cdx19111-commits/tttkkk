@@ -6,14 +6,16 @@ selection so internal white product areas are preserved.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sys
 from collections import deque
 from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from sample_config import FONT_PATH, TEMPLATES_CONFIG, TOOL_ROOT
+from sample_config import FONT_PATH, OUTPUT_V03, TEMPLATES_CONFIG, TOOL_ROOT
 
 sys.path.insert(0, str(TOOL_ROOT))
 from generator import load_template, save_image  # noqa: E402
@@ -37,7 +39,19 @@ def _near_white(pixel: tuple[int, int, int], tolerance: int) -> bool:
     return r >= 255 - tolerance and g >= 255 - tolerance and b >= 255 - tolerance
 
 
-def cutout_product(path: Path, tolerance: int = 14) -> tuple[Image.Image, dict]:
+_CUTOUT_CACHE_VERSION = "v1"
+_CUTOUT_CACHE = Path(os.getenv("MAIN_IMAGE_CUTOUT_CACHE", str(OUTPUT_V03 / "cutout_cache")))
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _cutout_product_uncached(path: Path, tolerance: int = 14) -> tuple[Image.Image, dict]:
     """Remove white background connected to the image border; keep largest object."""
     source = Image.open(path).convert("RGB")
     width, height = source.size
@@ -151,6 +165,43 @@ def cutout_product(path: Path, tolerance: int = 14) -> tuple[Image.Image, dict]:
         "cropped_size": cropped.size,
     }
     return cropped, stats
+
+
+def cutout_product(path: Path, tolerance: int = 14) -> tuple[Image.Image, dict]:
+    """Cached cutout by source SHA, reusable across shops and nightly runs."""
+    try:
+        digest = _file_sha256(Path(path))
+    except OSError:
+        return _cutout_product_uncached(Path(path), tolerance)
+    stem = f"{digest}-{tolerance}-{_CUTOUT_CACHE_VERSION}"
+    image_path = _CUTOUT_CACHE / f"{stem}.png"
+    stats_path = _CUTOUT_CACHE / f"{stem}.json"
+    if image_path.is_file() and stats_path.is_file():
+        try:
+            with Image.open(image_path) as cached:
+                cached.load()
+                cutout = cached.convert("RGBA").copy()
+            stats = json.loads(stats_path.read_text(encoding="utf-8"))
+            stats["bbox"] = tuple(stats.get("bbox") or ())
+            stats["cropped_size"] = tuple(stats.get("cropped_size") or ())
+            return cutout, stats
+        except Exception:
+            pass
+    cutout, stats = _cutout_product_uncached(Path(path), tolerance)
+    try:
+        _CUTOUT_CACHE.mkdir(parents=True, exist_ok=True)
+        temp_image = image_path.with_name(image_path.name + f".{os.getpid()}.tmp")
+        temp_stats = stats_path.with_name(stats_path.name + f".{os.getpid()}.tmp")
+        cutout.save(temp_image, "PNG")
+        temp_stats.write_text(json.dumps(
+            {**stats, "bbox": list(stats["bbox"]),
+             "cropped_size": list(stats["cropped_size"])}, ensure_ascii=False),
+            encoding="utf-8")
+        temp_image.replace(image_path)
+        temp_stats.replace(stats_path)
+    except Exception:
+        pass
+    return cutout, stats
 
 
 def foreground_luminance(image: Image.Image) -> float:
