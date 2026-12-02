@@ -1,0 +1,154 @@
+<div class="panel doc-panel">
+  <header class="doc-header">
+    <div class="doc-eyebrow">内部 · 交接与运维</div>
+    <h2>系统说明文档</h2>
+    <p class="muted">这份文档面向接手人：先说明系统由什么组成、数据从哪里来，再给出日常检查、发布、回滚和故障处理的流程。服务器地址、SSH 密钥、账号密码不在页面里，由项目负责人线下交接。</p>
+    <div class="doc-meta"><span>最后更新：2026-12-02</span><span>维护人：项目负责人</span><span>适用范围：图库管理平台</span></div>
+  </header>
+
+  <div class="doc-layout">
+    <nav class="doc-toc" aria-label="文档目录">
+      <a href="#doc-overview" data-doc-target="doc-overview">一、系统是什么</a>
+      <a href="#doc-architecture" data-doc-target="doc-architecture">二、系统组成</a>
+      <a href="#doc-data" data-doc-target="doc-data">三、数据口径</a>
+      <a href="#doc-daily" data-doc-target="doc-daily">四、日常运维</a>
+      <a href="#doc-release" data-doc-target="doc-release">五、发布与回滚</a>
+      <a href="#doc-backup" data-doc-target="doc-backup">六、备份与恢复</a>
+      <a href="#doc-trouble" data-doc-target="doc-trouble">七、常见故障</a>
+      <a href="#doc-access" data-doc-target="doc-access">八、账号与权限</a>
+      <a href="#doc-handover" data-doc-target="doc-handover">九、交接清单</a>
+    </nav>
+
+    <article class="doc-body">
+      <section id="doc-overview">
+        <h3>一、系统是什么</h3>
+        <p>图库管理平台是爱回收商品图片的检索、审核和覆盖监控系统。业务方按品牌、型号、颜色查白底图；运营在业务决策台做 A/B/C 池审核；覆盖监控按 Gaia 型号 × 标准颜色看缺口。</p>
+        <div class="doc-callout"><b>接手先记住三件事：</b>① 生产数据库对 API 是只读的，任何写库都要单独确认并先备份；② 图库页面和覆盖监控是独立前端模块，很多改动不需要重建容器；③ 服务器地址和密钥线下交接，不要写进 Git、文档或聊天记录。</div>
+        <p>当前系统只服务公司内部，入口没有账号登录，靠内网边界隔离；对外接口走 <code>X-API-Key</code>。页面上的「退出登录」只是回首页，不代表有登录态。</p>
+      </section>
+
+      <section id="doc-architecture">
+        <h3>二、系统组成</h3>
+        <p>生产机上的图库项目根目录是 <code>/opt/gallery-mvp</code>，由网关容器、业务 API 容器、前端模块和只读数据文件组成。</p>
+        <table class="doc-table">
+          <thead><tr><th>容器 / 组件</th><th>负责什么</th><th>改动影响</th></tr></thead>
+          <tbody>
+            <tr><td><code>gallery</code></td><td>共享外壳、角色头、API 转发、前端模块清单</td><td>改共享导航、静态外壳或 API 合同时才需要替换；影响全站</td></tr>
+            <tr><td><code>white-gallery-api</code></td><td>图片资产库检索、缩略图、下载</td><td>只影响图片资产库</td></tr>
+            <tr><td><code>coverage-api</code></td><td>覆盖监控、型号 × 颜色缺口、品类型号池读取</td><td>只影响覆盖监控和资产平台的覆盖列</td></tr>
+            <tr><td><code>governance-api</code></td><td>上传、审核、A/B/C 池调整</td><td>影响业务决策台和上传入口</td></tr>
+            <tr><td><code>douyin-api</code></td><td>抖音主图独立图库</td><td>只影响抖音主图</td></tr>
+            <tr><td><code>integration-api</code></td><td>对外业务对接接口</td><td>影响外部调用方</td></tr>
+            <tr><td><code>main-image-api</code></td><td>主图/并行缓存相关能力</td><td>按对应模块验证</td></tr>
+          </tbody>
+        </table>
+        <p>前端功能模块放在 <code>/opt/gallery-mvp/frontend-modules</code>，每个模块一个版本目录，<code>current</code> 软链指向线上版本，由 <code>/frontend-modules/manifest.json</code> 发现。模块 HTML/CSS/JS 单独发版，不需要重建容器；改共享外壳才需要发网关镜像。</p>
+        <table class="doc-table">
+          <thead><tr><th>目录</th><th>用途</th></tr></thead>
+          <tbody>
+            <tr><td><code>/opt/gallery-mvp/v03data/gallery.db</code></td><td>生产图库 SQLite 库；API 用只读方式打开</td></tr>
+            <tr><td><code>/opt/gallery-mvp/v03data/assets/</code></td><td>生产图片文件；不做物理删除，只做软隐藏/移池</td></tr>
+            <tr><td><code>/opt/gallery-mvp/app/gaia_runtime/</code></td><td>Gaia 型号池只读 JSON（手机、平板、手表、笔记本）</td></tr>
+            <tr><td><code>/opt/gallery-mvp/runtime/api_keys.json</code></td><td>对外 API Key 的 SHA-256 指纹，不存明文</td></tr>
+            <tr><td><code>/opt/gallery-mvp/backup/</code></td><td>写库前的整库备份、回滚脚本</td></tr>
+            <tr><td><code>/opt/gallery-mvp/backups/</code></td><td>历史备份和批次备份</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="doc-data">
+        <h3>三、数据口径</h3>
+        <p>覆盖监控只认精确的 Gaia 型号 ID 与标准颜色，重复图不重复计数。三个品类的口径不完全一样：</p>
+        <ul>
+          <li><b>手机：</b>只统计 A 级白底图；2021 年及以后只含有上市年份且 ≥2021 的型号，上市年份未知的不算。</li>
+          <li><b>平板：</b>型号有「双维成色=是」行时只用这些颜色，否则用 Gaia 全部颜色；只统计 A 级白底图，B 级待复核在页面单独提示，不计入覆盖率。</li>
+          <li><b>笔记本：</b>按 Gaia 全量型号池的全部颜色统计（当前快照 2026-12-02，4,529 型号 / 4,753 组合）；双维只有 16 个 Apple 型号，严格双维 52 组合另表，不用于覆盖监控；只统计 A 级白底图。</li>
+        </ul>
+        <p>Gaia 型号池快照日期显示在覆盖页脚注。手机池由本机 LaunchAgent 每天 12:00–18:00 每小时尝试刷新；平板、手表、笔记本池目前是手动拉取和生成，更新后替换 <code>app/gaia_runtime/</code> 下对应 JSON，API 每个请求实时读取，不需要重启容器。</p>
+        <div class="doc-callout"><b>写库边界：</b>覆盖 API、白底图 API 都是只读；图片入库、审核、移池属于写操作，必须走业务决策台或批准的批次脚本，并在写前备份数据库。禁止直接对生产库执行未确认的 UPDATE / INSERT / DELETE。</div>
+      </section>
+
+      <section id="doc-daily">
+        <h3>四、日常运维</h3>
+        <p>每天花 5–10 分钟按下面顺序检查，异常就记录到 <code>项目日志.md</code>（负责人、时间、现象、处理、回滚点）。</p>
+        <table class="doc-table">
+          <thead><tr><th>频率</th><th>检查项</th><th>判断标准</th></tr></thead>
+          <tbody>
+            <tr><td>每日</td><td>首页、图片资产库、覆盖监控能打开</td><td>三个品类卡片有数字；覆盖页无「加载失败」</td></tr>
+            <tr><td>每日</td><td>容器健康状态</td><td>图库相关容器全部 healthy；异常先看日志再决定是否回滚</td></tr>
+            <tr><td>每日</td><td>Gaia 池快照日期</td><td>手机池当天或最近一次成功日期；平板/笔记本池与最近一次发布记录一致</td></tr>
+            <tr><td>每周</td><td>磁盘余量</td><td>低于 15% 先清历史备份和过期 staging，不动当前图片</td></tr>
+            <tr><td>每周</td><td>备份与批次记录</td><td>最近一次写库有备份、有回滚脚本、有验收记录</td></tr>
+            <tr><td>每月</td><td>模块版本与 API Key 台账</td><td>manifest 的 current 与发布记录一致；钥匙台账无过期/离职未撤销</td></tr>
+          </tbody>
+        </table>
+        <p>检查容器用 <code>docker ps</code>，看日志用 <code>docker logs</code>；具体服务器地址和登录方式线下交接。任何「先 stop 全部再 up」的做法都不要用，只替换目标服务。</p>
+      </section>
+
+      <section id="doc-release">
+        <h3>五、发布与回滚</h3>
+        <p>代码以 GitHub 为准：任务分支从 <code>origin/AAA</code> 起，提交推送后先合并回 <code>AAA</code>，再由 <code>AAA</code> 合并到 <code>main</code>；生产只从合并后的 <code>main</code> 提交构建，不从本地工作区直接发布。</p>
+        <ol class="doc-steps">
+          <li><b>前端模块：</b>在 <code>frontend-modules/&lt;模块&gt;/versions/&lt;版本&gt;/</code> 放 <code>module.json / index.html / module.js / module.css</code>，打包后在服务器执行 <code>deploy/publish-frontend-module.sh &lt;模块&gt; &lt;版本&gt; &lt;包路径&gt; &lt;期望当前版本&gt;</code>。脚本会加锁、校验清单、原子切换 <code>current</code>；只刷新页面即可生效，不重建容器。</li>
+          <li><b>独立 API：</b>从 GitHub 提交构建不可变镜像，用 <code>deploy/release-target.sh backend-publish &lt;服务&gt; --expected-image ... --image ... --release ...</code> 只替换目标服务；先健康检查，再切流量。回滚用 <code>backend-rollback</code>。</li>
+          <li><b>共享网关/外壳：</b>用 <code>deploy/publish-gallery-gateway.sh</code> 发布；因为影响全站，必须单独验收首页、导航、模块清单和至少一个业务页，再结束发布。</li>
+          <li><b>只读数据：</b>Gaia 型号池、型号参数 JSON 属于数据文件，替换前备份旧文件，原子替换后验证 API 能读到新快照；不需要重建镜像。</li>
+        </ol>
+        <div class="doc-callout"><b>回滚优先级：</b>先回前端模块（最快），再回后端镜像，最后才考虑数据库恢复。数据库恢复必须经负责人确认，并先保留当前库副本。</div>
+      </section>
+
+      <section id="doc-backup">
+        <h3>六、备份与恢复</h3>
+        <p>写生产库前先做整库备份，记录写入 SQL、预计影响行数和回滚脚本；写后核对行数、关键组合和页面显示。图片文件不物理删除，移池/软隐藏只改状态字段，原图保留。</p>
+        <ul>
+          <li>整库备份：<code>/opt/gallery-mvp/backup/&lt;批次&gt;/gallery_pre.db</code>。</li>
+          <li>历史/批次备份：<code>/opt/gallery-mvp/backups/</code>；清理前确认不是当前回滚点。</li>
+          <li>镜像保留：每个后端服务保留「当前运行」和「上一个已验证可回滚」两个镜像；共享运行时基础镜像不要删。</li>
+          <li>前端模块：每个模块保留最近几个版本目录，回滚只切 <code>current</code> 软链。</li>
+        </ul>
+      </section>
+
+      <section id="doc-trouble">
+        <h3>七、常见故障</h3>
+        <table class="doc-table">
+          <thead><tr><th>现象</th><th>先查什么</th><th>处理</th></tr></thead>
+          <tbody>
+            <tr><td>页面空白 / 模块不显示</td><td><code>/frontend-modules/manifest.json</code>、模块 <code>current</code> 软链、浏览器控制台</td><td>切回上一个模块版本；检查模块 HTML/JS 是否 404</td></tr>
+            <tr><td>私有 API 返回 401</td><td>是否经过网关、是否带角色头</td><td>从图库页面访问；不要直连私有 API 容器</td></tr>
+            <tr><td>覆盖率显示 0 或明显偏低</td><td>型号池文件是否存在、快照日期、图片 <code>quality_level</code>/<code>publish_state</code>、型号颜色是否精确匹配</td><td>补池文件或修数据；不要为了数字改口径</td></tr>
+            <tr><td>数据不更新</td><td>是否 hard refresh、池快照日期、写库是否提交</td><td>清浏览器缓存/强制刷新；确认批次已提交并记录</td></tr>
+            <tr><td>容器 unhealthy</td><td><code>docker ps</code>、<code>docker logs</code>、健康检查</td><td>先回滚目标服务；不要全套 stop/rm/up</td></tr>
+            <tr><td>磁盘不足</td><td><code>df -h</code>、备份和 staging 占用</td><td>经确认后清历史备份/过期 staging，不动当前图片和运行镜像</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="doc-access">
+        <h3>八、账号与权限</h3>
+        <ul>
+          <li><b>GitHub：</b>仓库、分支和合并规则见项目 <code>AGENTS.md</code>；提交前先看 <code>项目日志.md</code> 最近条目，避免覆盖并行会话的改动。</li>
+          <li><b>服务器：</b>登录方式、SSH 密钥和服务器地址由项目负责人线下交接，不写进本页。</li>
+          <li><b>对外 API Key：</b>统一走 <code>tools/api_keys.py</code>（issue / revoke / list）；台账 <code>API_KEYS.md</code> 进 Git，明文只在本机 <code>config/api_keys.local.json</code>（gitignore）。服务器只存指纹。</li>
+          <li><b>飞书 CLI：</b>用于云盘/文档数据同步；access token 约 2 小时、refresh token 约 7 天，过期后由本人执行 <code>lark-cli auth login</code> 续期。</li>
+          <li><b>角色：</b>内部页面按 business / review 角色转发；对外接口只读/可写由 Key 的 scope 决定，服务端判定，不接受调用方自己声明。</li>
+        </ul>
+      </section>
+
+      <section id="doc-handover">
+        <h3>九、交接清单</h3>
+        <p>接手第一周按这个顺序做，做完一项勾一项：</p>
+        <ul class="doc-checklist">
+          <li>拿到 GitHub 仓库权限，能拉 <code>AAA</code> 和 <code>main</code>，读一遍最近 30 条 <code>项目日志.md</code>。</li>
+          <li>拿到服务器登录方式和只读查看权限，能看懂 <code>/opt/gallery-mvp</code> 下的目录结构。</li>
+          <li>按「日常运维」表跑一遍每日检查，确认首页、图片资产库、覆盖监控都能打开。</li>
+          <li>跟着负责人做一次前端模块发布（只发测试模块或小改动），再独立做一次回滚。</li>
+          <li>跟着做一次后端镜像发布和回滚，知道当前/上一个镜像在哪里。</li>
+          <li>找到最近一次写库备份、回滚脚本和验收记录，能复述恢复步骤。</li>
+          <li>确认对外 API Key 台账、飞书 CLI 授权和离职/转岗撤销流程。</li>
+          <li>和负责人对齐：谁批生产写库、谁批发布、出问题先找谁。</li>
+        </ul>
+        <div class="doc-callout"><b>文档边界：</b>本页只写流程、目录和判断标准；服务器地址、SSH 密钥、账号密码、API Key 明文一律线下交接。文档更新走 <code>system-doc</code> 模块新版本，不直接改生产文件。</div>
+      </section>
+    </article>
+  </div>
+</div>

@@ -1,0 +1,10 @@
+{
+  "id": "system-doc",
+  "version": "1.0.1",
+  "title": "系统说明文档",
+  "subtitle": "接手、日常运维与故障处理",
+  "nav_label": "系统说明文档",
+  "icon": "▤",
+  "order": 90,
+  "nav_group": "support"
+}
