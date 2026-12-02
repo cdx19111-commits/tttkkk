@@ -82,7 +82,8 @@ def asset_pools_summary(rows: list[dict]) -> dict:
 
 
 def calculate(pool: dict, gallery_rows: list[dict], excluded: dict,
-              *, scope: str = "all", q: str = "", offset: int = 0, limit: int = 100) -> dict:
+              *, scope: str = "all", q: str = "", offset: int = 0, limit: int = 100,
+              include_no_color: bool = True) -> dict:
     models = pool["models"]
     cutoff = int(pool.get("launch_year_cutoff", 2021))
     launch_year_unknown_all = sum(m.get("launch_year") is None for m in models)
@@ -119,7 +120,7 @@ def calculate(pool: dict, gallery_rows: list[dict], excluded: dict,
         for color in missing:
             gaps.append({**{k: record[k] for k in ("model_id", "brand", "model", "launch_year", "image_count")},
                          "color": color, "gap_type": "型号×颜色缺口"})
-        if not colors and not present:
+        if not colors and not present and include_no_color:
             gaps.append({**{k: record[k] for k in ("model_id", "brand", "model", "launch_year", "image_count")},
                          "color": "", "gap_type": "Gaia暂无标准颜色"})
     by_brand = {}
@@ -145,6 +146,7 @@ def calculate(pool: dict, gallery_rows: list[dict], excluded: dict,
         "summary": {"models_total": len(items), "models_with_any_A": models_with_any,
                     "models_no_A": len(items) - models_with_any, "models_fully_color_covered": fully_covered,
                     "models_with_color_gaps": models_with_color_gaps,
+                    "models_without_colors": sum(not m["colors"] for m in items),
                     "launch_year_unknown": sum(m.get("launch_year") is None for m in items),
                     "launch_year_unknown_all": launch_year_unknown_all,
                     "combinations_total": total_combos, "combinations_covered": covered_combos,

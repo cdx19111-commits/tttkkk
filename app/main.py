@@ -319,6 +319,7 @@ def frontend_module_manifest():
             base = f"/frontend-modules/{module_id}/{version}"
             modules.append({"id": module_id, "title": metadata["title"], "subtitle": metadata["subtitle"],
                 "nav_label": metadata["nav_label"], "icon": metadata["icon"], "order": int(metadata.get("order", 100)),
+                "nav_group": metadata.get("nav_group", ""),
                 "html_url": f"{base}/index.html", "script_url": f"{base}/module.js", "style_url": f"{base}/module.css"})
     modules.sort(key=lambda item: (item["order"], item["id"]))
     return JSONResponse({"modules": modules}, headers=NO_CACHE)

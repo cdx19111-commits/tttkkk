@@ -265,12 +265,27 @@ def coverage_upload_context(model_id: str, color: str):
 
 @router.get("/coverage-monitor")
 def coverage_monitor(scope: str = Query("post2021", pattern="^(all|post2021)$"),
+                     category: str = Query("phone", pattern="^(phone|tablet|laptop)$"),
                      q: str = "", offset: int = Query(0, ge=0),
                      limit: int = Query(100, ge=1, le=500), view: str = "combinations"):
-    pool = _pool()
-    rows = _phone_rows()
-    gallery, excluded = white_pool_rows(rows)
-    result = calculate(pool, gallery, excluded, scope=scope, q=q, offset=offset, limit=limit)
+    if category == "phone":
+        pool = _pool()
+        rows = _phone_rows()
+        gallery, excluded = white_pool_rows(rows)
+        result = calculate(pool, gallery, excluded, scope=scope, q=q, offset=offset, limit=limit)
+    else:
+        raw_pool = _category_pool(category)
+        pool = {**raw_pool, "models": [
+            {**model, "colors": _effective_colors(model, category)}
+            for model in raw_pool.get("models", [])
+        ]}
+        gallery, quality, excluded = _category_gallery_rows(category)
+        result = calculate(pool, gallery, excluded, scope="all", q=q, offset=offset, limit=limit,
+                           include_no_color=False)
+        result["summary"]["quality_mix"] = quality
+    result["category"] = category
+    result["category_label"] = CATEGORY_LABELS.get(category, category)
+    result["coverage_basis"] = "A_white"
     if view == "models":
         result["items_total"] = result["models_total"]
         result["items"] = result["models"]
@@ -361,10 +376,18 @@ def _category_pool(category: str) -> dict:
     return read_gaia_pool(path)
 
 
-def _effective_colors(model: dict) -> list[str]:
-    """有「是否双维成色=是」的颜色时只用这些颜色，否则保持原样。"""
-    dual = model.get("colors_dual_yes")
-    colors = dual if model.get("has_dual_yes") and isinstance(dual, list) and dual else model.get("colors")
+def _effective_colors(model: dict, category: str = "") -> list[str]:
+    """有「是否双维成色=是」的颜色时只用这些颜色，否则保持原样。
+
+    笔记本例外：2026-11-27 全量缺口表只有 16 个 Apple 型号有双维行，但
+    全量表仍按 gaia_colors 统计全部颜色（4,739 组合），和曹鼎轩手里的
+    找图表保持一致；严格双维的 52 组合另表，不用于覆盖监控。
+    """
+    if category == "laptop":
+        colors = model.get("colors")
+    else:
+        dual = model.get("colors_dual_yes")
+        colors = dual if model.get("has_dual_yes") and isinstance(dual, list) and dual else model.get("colors")
     return list(dict.fromkeys(str(c).strip() for c in (colors or []) if str(c).strip()))
 
 
@@ -381,8 +404,33 @@ def _category_visible_rows(category: str) -> list[dict]:
     return rows
 
 
+def _category_gallery_rows(category: str) -> tuple[list[dict], dict, dict]:
+    """非手机覆盖只认已发布白底图中的 A 级图；B/X 只做质量提示。"""
+    rows = _category_visible_rows(category)
+    gallery: list[dict] = []
+    quality = {"A": 0, "B": 0, "X": 0, "other": 0}
+    excluded = {"category_records": len(rows), "not_A": 0, "missing_model_or_color": 0}
+    for row in rows:
+        level = str(row.get("quality_level") or "").strip().upper() or "other"
+        quality[level] = quality.get(level, 0) + 1
+        if level != "A":
+            excluded["not_A"] += 1
+            continue
+        mid = str(row.get("model_id") or "").strip()
+        color = _asset_color(row)
+        if not mid or not color:
+            excluded["missing_model_or_color"] += 1
+            continue
+        gallery.append({**row, "_model_id": mid, "_color_key": _key(color)})
+    return gallery, quality, excluded
+
+
+def _asset_color(row: dict) -> str:
+    return str(row.get("standard_color") or row.get("gaia_color") or row.get("official_color") or "").strip()
+
+
 def _image_entry(row: dict) -> dict:
-    color = str(row.get("standard_color") or row.get("gaia_color") or row.get("official_color") or "").strip()
+    color = _asset_color(row)
     return {"id": row["id"], "color": color,
             "thumb_url": f"/api/v1/images/{row['id']}/file?w=160",
             "file_url": f"/api/v1/images/{row['id']}/file"}
@@ -422,7 +470,7 @@ def _category_model_items(category: str) -> tuple[list[dict], str, int]:
         if not mid or mid in seen:
             continue
         seen.add(mid)
-        colors = _effective_colors(model)
+        colors = _effective_colors(model, category)
         images = by_model.get(mid, {}).get("images", [])
         present = {_key(image["color"]) for image in images if image["color"]}
         items.append({

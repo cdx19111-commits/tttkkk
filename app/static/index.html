@@ -29,9 +29,7 @@
       <a class="nav-item" href="/docs" target="_blank" rel="noopener">
         <span class="ico">◇</span> 接口文档
       </a>
-      <button class="nav-item" data-view="info">
-        <span class="ico">ⓘ</span> 系统基础信息
-      </button>
+      <div id="support-nav-items"></div>
       <form method="post" action="/logout" class="logout-form">
         <button class="nav-item logout" type="submit">
           <span class="ico">⎋</span> 退出登录
@@ -59,28 +57,6 @@
 
     <div id="module-view-items"></div>
     <section class="view" id="view-module-error" hidden><div class="panel"><h2>图库模块暂时不可用</h2><p id="moduleLoadError" class="muted">请刷新页面或联系管理员。</p></div></section>
-
-    <section class="view" id="view-info" hidden>
-      <div class="panel">
-        <h2>系统基础信息</h2>
-        <dl class="info-list" id="infoList"></dl>
-      </div>
-      <div class="panel">
-        <h2>接口一览</h2>
-        <table class="api-table">
-          <thead><tr><th>接口</th><th>说明</th></tr></thead>
-          <tbody>
-            <tr><td><code>GET /api/v1/images</code></td><td>图片列表，支持品牌组 / 品牌 / 型号 / 颜色 / 状态筛选与分页</td></tr>
-            <tr><td><code>GET /api/v1/images/{id}</code></td><td>单张图片详情</td></tr>
-            <tr><td><code>GET /api/v1/images/{id}/file</code></td><td>原图，加 <code>?w=320</code> 返回缩略图</td></tr>
-            <tr><td><code>GET /api/v1/images/{id}/download</code></td><td>下载，使用标准文件名</td></tr>
-            <tr><td><code>GET /api/v1/images-facets</code></td><td>品牌组 / 品牌 / 颜色 / 状态聚合，计数随筛选上下文实时计算</td></tr>
-            <tr><td><code>GET /api/v1/brand-tree</code></td><td>统一品牌选择器数据：品牌组（含子品牌）与独立品牌</td></tr>
-            <tr><td><code>GET /docs</code></td><td>接口文档（中文，需登录）</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
 
     <section class="view" id="view-decisions" hidden>
       <div class="panel decision-panel">

@@ -218,6 +218,24 @@ def test_model_table_supports_tablet_watch_laptop(tmp_path, monkeypatch):
     assert matepad["colors"] == ["白色", "黑色"]
     assert matepad["missing_colors"] == ["黑色"]
     assert [image["id"] for image in matepad["images"]] == ["t-img-1", "t-img-2"]
+
+    coverage_client = TestClient(coverage_app)
+    coverage_client.headers["x-gallery-role"] = "business"
+    data = coverage_client.get("/api/v1/coverage-monitor?category=tablet&scope=all").json()
+    assert data["category"] == "tablet"
+    assert data["category_label"] == "平板电脑"
+    assert data["coverage_basis"] == "A_white"
+    assert data["summary"]["combinations_total"] == 2
+    assert data["summary"]["combinations_covered"] == 0
+    assert data["summary"]["combinations_missing"] == 2
+    assert data["summary"]["quality_mix"] == {"A": 0, "B": 3, "X": 0, "other": 0}
+    assert data["summary"]["models_without_colors"] == 1
+    assert data["items_total"] == 2
+    assert data["items"][0]["color"] == "白色"
+    assert coverage_monitor._effective_colors(
+        {"colors": ["黑", "白", "金"], "colors_dual_yes": ["黑"], "has_dual_yes": True},
+        "laptop") == ["黑", "白", "金"]
+    assert coverage_client.get("/api/v1/coverage-monitor?category=watch").status_code == 422
     assert matepad["model_params"] == []
     unlinked = by_model["华为 擎云 C5"]
     assert unlinked["unlinked"] is True and unlinked["colors"] == []
