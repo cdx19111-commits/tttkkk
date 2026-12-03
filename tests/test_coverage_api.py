@@ -51,7 +51,9 @@ def current_service_boundaries(monkeypatch, tmp_path):
     main.storage_contract.reset_schema_cache()
     monkeypatch.setattr(coverage_monitor, "ASSET_DB", DB)
     monkeypatch.setattr(coverage_monitor, "POOL_PATH", POOL)
+    coverage_monitor._CATEGORY_PARAMS_CACHE.clear()
     yield
+    coverage_monitor._CATEGORY_PARAMS_CACHE.clear()
     assets_api.reset_schema_cache()
     main.storage_contract.reset_schema_cache()
 
@@ -265,3 +267,56 @@ def test_non_phone_search_does_not_join_model_and_model_id(tmp_path, monkeypatch
     result = coverage_monitor.model_asset_table(category="watch", q="WATCH FIT 3", offset=0, limit=25)
     assert [item["model"] for item in result["items"]] == ["华为 WATCH FIT 3"]
     assert result["image_total"] == 0 and result["category_image_total"] == 0
+
+
+def test_model_table_attaches_ej_category_params(tmp_path, monkeypatch):
+    pool = {"generated_at": "tablet-snapshot", "models": [
+        {"model_id": "t1", "brand": "华为", "model": "华为 MatePad Test",
+         "colors": ["白色"], "colors_dual_yes": [], "has_dual_yes": False},
+        {"model_id": "t2", "brand": "Apple", "model": "iPad Test",
+         "colors": [], "colors_dual_yes": [], "has_dual_yes": False},
+    ]}
+    (tmp_path / "gaia_model_pool_tablet.json").write_text(json.dumps(pool, ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "model_params_tablet.json").write_text(json.dumps({
+        "generated_at": "2026-12-03T14:30:00+08:00",
+        "param_fields": ["屏幕尺寸", "处理器型号"],
+        "models": {"t1": {
+            "model_name": "华为 MatePad Test", "ej_id": "1", "mapping_method": "exact_norm",
+            "params": [["屏幕尺寸", "11.5英寸"], ["处理器型号", "骁龙888"]],
+        }},
+    }, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(coverage_monitor, "CATEGORY_POOL_ROOT", tmp_path)
+
+    result = coverage_monitor.model_asset_table(category="tablet", offset=0, limit=25)
+    assert result["param_fields"] == ["屏幕尺寸", "处理器型号"]
+    assert result["params_snapshot_at"] == "2026-12-03T14:30:00+08:00"
+    assert result["model_params_status"] == "ok"
+    assert result["model_params_available"] is True
+    by_model = {item["model"]: item for item in result["items"]}
+    assert by_model["华为 MatePad Test"]["model_params"] == [
+        {"name": "屏幕尺寸", "value": "11.5英寸"},
+        {"name": "处理器型号", "value": "骁龙888"},
+    ]
+    assert by_model["iPad Test"]["model_params"] == []
+
+    # 参数文件缺失：表格照常返回，只是没有参数列
+    (tmp_path / "model_params_tablet.json").unlink()
+    coverage_monitor._CATEGORY_PARAMS_CACHE.clear()
+    missing = coverage_monitor.model_asset_table(category="tablet", offset=0, limit=25)
+    assert missing["param_fields"] == [] and missing["model_params_available"] is False
+    assert missing["model_params_status"] == "missing"
+
+
+def test_model_table_survives_invalid_category_params(tmp_path, monkeypatch):
+    pool = {"generated_at": "tablet-snapshot", "models": [
+        {"model_id": "t1", "brand": "华为", "model": "华为 MatePad Test",
+         "colors": [], "colors_dual_yes": [], "has_dual_yes": False},
+    ]}
+    (tmp_path / "gaia_model_pool_tablet.json").write_text(json.dumps(pool, ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "model_params_tablet.json").write_text("{invalid", encoding="utf-8")
+    monkeypatch.setattr(coverage_monitor, "CATEGORY_POOL_ROOT", tmp_path)
+    result = coverage_monitor.model_asset_table(category="tablet", offset=0, limit=25)
+    assert result["total"] >= 1
+    assert result["param_fields"] == []
+    assert result["model_params_status"] == "invalid"
+    assert next(item for item in result["items"] if item["model_id"] == "t1")["model_params"] == []
