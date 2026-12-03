@@ -32,16 +32,28 @@ TZ = timezone(timedelta(hours=8))
 CATEGORIES = {
     "laptop": {
         "label": "笔记本",
-        "fields": ["产品类型", "屏幕尺寸", "屏幕分辨率", "屏幕刷新率", "屏幕类型",
-                   "电池容量", "重量", "厚度", "操作系统", "触控屏", "外壳是否金属"],
-        "synonyms": {"操作系统": ("操作系统", "系统")},
+        "order": [
+            "产品类型", "操作系统", "系统", "屏幕尺寸", "屏幕分辨率", "屏幕比例",
+            "屏幕刷新率", "屏幕类型", "屏幕色域", "屏幕亮度", "像素密度", "屏占比",
+            "触控屏", "护眼模式", "Delta E", "重量", "厚度", "长度", "宽度",
+            "外壳是否金属", "外壳材质", "电池容量", "电池类型", "官方续航",
+            "电源适配器", "无线网卡", "有线网卡", "蓝牙", "Type-C接口数量",
+            "Type-A接口数量", "数据接口", "视频接口", "音频接口", "其他接口",
+            "摄像头", "摄像头参数", "摄像头物理开关", "指纹识别", "面部识别",
+            "扬声器", "音频系统", "麦克风", "键盘描述", "散热情况",
+        ],
     },
     "tablet": {
         "label": "平板电脑",
-        "fields": ["产品定位", "屏幕尺寸", "屏幕分辨率", "屏幕刷新率",
-                   "处理器型号", "电池容量", "有线充电", "产品重量",
-                   "操作系统", "移动网络", "存储扩展"],
-        "synonyms": {},
+        "order": [
+            "产品定位", "操作系统", "屏幕尺寸", "屏幕分辨率", "屏幕刷新率",
+            "屏幕类型", "屏幕像素密度", "处理器型号", "内存类型", "存储扩展",
+            "电池容量", "电池类型", "官方续航", "有线充电", "产品重量",
+            "产品尺寸", "机身材质", "移动网络", "WiFi功能", "蓝牙", "NFC",
+            "GPS功能", "数据接口", "视频接口", "音频接口", "功能按键",
+            "摄像头数量", "摄像头情况", "像素", "扬声器", "麦克风",
+            "指纹识别", "面部识别", "是否墨水屏",
+        ],
     },
 }
 BRAND_ALIASES = [
@@ -127,7 +139,9 @@ def read_ej(path: Path) -> tuple[dict[str, dict], dict[str, str]]:
         names[model_id] = model_name
         entry = by_id.setdefault(model_id, {"name": model_name, "params": {}})
         if param and value and value.lower() not in {"none", "null"}:
-            entry["params"][param] = value
+            values = entry["params"].setdefault(param, [])
+            if value not in values:
+                values.append(value)
     workbook.close()
     return by_id, names
 
@@ -144,6 +158,12 @@ def build(category: str, xlsx: Path, pool_path: Path, generated_at: str) -> dict
     for eid, entry in by_id.items():
         for key, _method in name_keys(entry["name"]):
             ej_by_key[key].append(eid)
+
+    present_fields = set()
+    for entry in by_id.values():
+        present_fields.update(entry["params"])
+    param_fields = [field for field in spec["order"] if field in present_fields]
+    param_fields += sorted(present_fields - set(param_fields))
 
     models: dict[str, dict] = {}
     methods = collections.Counter()
@@ -163,16 +183,11 @@ def build(category: str, xlsx: Path, pool_path: Path, generated_at: str) -> dict
             continue
         candidates_seen += 1
         eid = max(candidates, key=lambda item: (len(by_id[item]["params"]), item))
-        source = by_id[eid]["params"]
+        source = {field: "；".join(values) for field, values in by_id[eid]["params"].items()}
         params: list[list[str]] = []
-        for field in spec["fields"]:
-            value = ""
-            for synonymous in spec["synonyms"].get(field, (field,)):
-                if source.get(synonymous):
-                    value = source[synonymous]
-                    break
-            if value:
-                params.append([field, value])
+        for field in param_fields:
+            if source.get(field):
+                params.append([field, source[field]])
         if not params:
             continue
         models[mid] = {
@@ -187,7 +202,7 @@ def build(category: str, xlsx: Path, pool_path: Path, generated_at: str) -> dict
     field_coverage = {
         field: sum(1 for entry in models.values()
                    if any(pair[0] == field for pair in entry["params"]))
-        for field in spec["fields"]
+        for field in param_fields
     }
     return {
         "schema_version": 1,
@@ -201,7 +216,7 @@ def build(category: str, xlsx: Path, pool_path: Path, generated_at: str) -> dict
         "matched_models": len(models),
         "models_with_candidates": candidates_seen,
         "mapping_methods": dict(methods),
-        "param_fields": spec["fields"],
+        "param_fields": param_fields,
         "field_coverage": field_coverage,
         "models": models,
     }
