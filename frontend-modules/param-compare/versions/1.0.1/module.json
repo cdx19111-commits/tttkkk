@@ -1,0 +1,9 @@
+{
+  "id": "param-compare",
+  "version": "1.0.1",
+  "title": "型号参数对比",
+  "subtitle": "选型号、挑参数，生成可直接发群的对比图",
+  "nav_label": "参数对比",
+  "icon": "▤",
+  "order": 30
+}
