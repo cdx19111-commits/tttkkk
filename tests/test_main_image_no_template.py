@@ -149,12 +149,14 @@ def test_delete_template_blocked_while_batch_running(template_db):
                values ('run-test', 'shop', '2026-11-30T00:00:00', 'running', '{}')""")
         conn.commit()
 
-    with pytest.raises(server.HTTPException) as blocked:
-        server.delete_template(source_id)
-    assert blocked.value.status_code == 409
-    assert "批量生成任务" in blocked.value.detail
+    server.RUN_LOCK.acquire()
+    try:
+        with pytest.raises(server.HTTPException) as blocked:
+            server.delete_template(source_id)
+        assert blocked.value.status_code == 409
+        assert "批量生成任务" in blocked.value.detail
+    finally:
+        server.RUN_LOCK.release()
 
-    with sqlite3.connect(server.SERVICE_DB) as conn:
-        conn.execute("update runs set status='done' where run_id='run-test'")
-        conn.commit()
+    # A stale "running" row without a live lock must not block deletion.
     assert server.delete_template(source_id)["ok"] is True
