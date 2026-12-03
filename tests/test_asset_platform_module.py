@@ -58,9 +58,9 @@ def test_current_platform_resolves_white_gallery_release_from_manifest():
 
 
 def test_current_platform_uses_one_model_table_for_all_categories():
-    version = ROOT / "frontend-modules/asset-platform/versions/1.1.13"
+    version = ROOT / "frontend-modules/asset-platform/versions/1.1.14"
     meta = json.loads((version / "module.json").read_text(encoding="utf-8"))
-    assert meta["version"] == "1.1.13"
+    assert meta["version"] == "1.1.14"
     js = (version / "module.js").read_text(encoding="utf-8")
     html = (version / "index.html").read_text(encoding="utf-8")
     # 型号表覆盖全部品类，型号是第一列，图片也作为型号参数展示
