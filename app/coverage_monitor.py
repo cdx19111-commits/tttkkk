@@ -31,6 +31,8 @@ CATEGORY_POOL_FILES = {
     "laptop": "gaia_model_pool_laptop.json",
 }
 CATEGORY_LABELS = {"phone": "手机", "tablet": "平板电脑", "watch": "智能手表", "laptop": "笔记本"}
+CATEGORY_PARAMS_FILES = {"tablet": "model_params_tablet.json", "laptop": "model_params_laptop.json"}
+_CATEGORY_PARAMS_CACHE: dict[str, dict] = {}
 
 
 def _db():
@@ -376,6 +378,49 @@ def _category_pool(category: str) -> dict:
     return read_gaia_pool(path)
 
 
+def _category_params(category: str) -> dict:
+    """Read EJ-matched params for a non-phone category; mtime cache allows data-only updates."""
+    filename = CATEGORY_PARAMS_FILES.get(category)
+    if not filename:
+        return {"models": {}, "fields": [], "generated_at": "", "status": "not_available"}
+    path = CATEGORY_POOL_ROOT / filename
+    if not path.is_file():
+        return {"models": {}, "fields": [], "generated_at": "", "status": "missing"}
+    try:
+        mtime = path.stat().st_mtime_ns
+        cached = _CATEGORY_PARAMS_CACHE.get(category)
+        if cached and cached["mtime"] == mtime:
+            return cached
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        models = payload.get("models")
+        fields = payload.get("param_fields")
+        if not isinstance(models, dict) or not isinstance(fields, list):
+            raise ValueError("models/param_fields 格式无效")
+        result = {
+            "mtime": mtime,
+            "models": models,
+            "fields": [str(field).strip() for field in fields if str(field).strip()],
+            "generated_at": str(payload.get("generated_at") or ""),
+            "status": "ok",
+        }
+        _CATEGORY_PARAMS_CACHE[category] = result
+        return result
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return {"models": {}, "fields": [], "generated_at": "", "status": "invalid"}
+
+
+def _params_for_entry(entry: object) -> list[dict[str, str]]:
+    raw = entry.get("params", []) if isinstance(entry, dict) else []
+    if not isinstance(raw, list):
+        return []
+    return [
+        {"name": str(pair[0]), "value": str(pair[1])}
+        for pair in raw
+        if isinstance(pair, (list, tuple)) and len(pair) >= 2
+        and pair[0] not in (None, "") and pair[1] not in (None, "")
+    ]
+
+
 def _effective_colors(model: dict, category: str = "") -> list[str]:
     """有「是否双维成色=是」的颜色时只用这些颜色，否则保持原样。
 
@@ -513,6 +558,12 @@ def _other_model_table(*, category: str, q: str, brand: str, model_id: str, colo
         return {"options": [{"model_id": item.get("option_id") or item["model_id"],
                              "brand": item["brand"], "model": item["model"],
                              "colors": item["colors"]} for item in items]}
+    params_data = _category_params(category)
+    params_models = params_data["models"]
+    param_fields = params_data["fields"]
+    for item in items:
+        entry = params_models.get(item["model_id"]) if item["model_id"] else None
+        item["model_params"] = _params_for_entry(entry)
     needle = _key(q)
     brand_key = _key(brand)
     color_key = _key(color)
@@ -544,4 +595,7 @@ def _other_model_table(*, category: str, q: str, brand: str, model_id: str, colo
             "category": category, "category_label": CATEGORY_LABELS[category],
             "image_total": sum(len(item["images"]) for item in filtered),
             "category_image_total": image_total,
-            "model_params_available": False}
+            "param_fields": param_fields,
+            "params_snapshot_at": params_data["generated_at"],
+            "model_params_status": params_data["status"],
+            "model_params_available": params_data["status"] == "ok" and bool(param_fields)}

@@ -749,7 +749,14 @@ def image_file(image_id: str, request: Request, w: int = Query(default=0, ge=0, 
         return FileResponse(src, media_type=mime,
                             headers={"Cache-Control": "private, no-cache"})
 
-    cached = THUMB_DIR / f"{image_id}_w{w}.webp"
+    # 2026-12-03：缓存键带上源文件的 mtime。原来只按 image_id 缓存，
+    # 换图（文件名/内容变、id 不变）后缩略图永远是旧的，前端看着「换了又好像没换」。
+    # 带上 mtime 后换图自动失效；旧 key 文件落在 tmpfs，容器重启即清。
+    try:
+        stamp = int(src.stat().st_mtime)
+    except OSError:
+        stamp = 0
+    cached = THUMB_DIR / f"{image_id}_w{w}_{stamp}.webp"
     if not cached.is_file():
         try:
             from PIL import Image
