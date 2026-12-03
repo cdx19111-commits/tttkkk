@@ -1,0 +1,60 @@
+<div class="pc-app">
+  <div class="pc-head">
+    <div class="pc-head-text">
+      <div class="pc-eyebrow">GAIA 型号库 × 参数库</div>
+      <p class="pc-sub">选 2–6 个型号并排看参数；默认只显示有差异的项，缺失显示「—」。</p>
+    </div>
+    <div class="pc-head-actions">
+      <button type="button" class="pc-btn pc-btn-primary" id="pcPreview" disabled>生成对比图</button>
+    </div>
+  </div>
+
+  <section class="pc-picker" aria-labelledby="pcPickerTitle">
+    <div class="pc-picker-head">
+      <h3 id="pcPickerTitle">1. 选型号</h3>
+      <span class="pc-muted" id="pcPickerHint">最多 6 个，建议 2 个以上</span>
+    </div>
+    <div class="pc-search-wrap">
+      <input type="search" class="pc-input" id="pcSearch" placeholder="输入品牌或型号，例如：小米 14、iPhone 15 Pro、Mate 60" autocomplete="off" aria-label="搜索型号">
+      <div class="pc-results" id="pcResults" hidden></div>
+    </div>
+    <div class="pc-chips" id="pcChips"></div>
+    <p class="pc-note" id="pcNote" aria-live="polite"></p>
+  </section>
+
+  <section class="pc-toolbar" aria-label="参数筛选">
+    <h3 class="pc-toolbar-title">2. 选参数</h3>
+    <label class="pc-switch">
+      <input type="checkbox" id="pcOnlyDiff" checked>
+      <span>只看差异项</span>
+    </label>
+    <input type="search" class="pc-input pc-input-sm" id="pcParamSearch" placeholder="筛选参数名，例如：电池、屏幕、摄像头" autocomplete="off" aria-label="筛选参数">
+    <span class="pc-count" id="pcCount"></span>
+  </section>
+
+  <section class="pc-table-wrap" id="pcTableWrap" aria-live="polite">
+    <p class="pc-empty" id="pcEmpty">先在上面添加型号。</p>
+    <table class="pc-table" id="pcTable" hidden>
+      <thead id="pcTableHead"></thead>
+      <tbody id="pcTableBody"></tbody>
+    </table>
+  </section>
+
+  <div class="pc-modal" id="pcModal" hidden>
+    <div class="pc-modal-backdrop" data-pc-close="1"></div>
+    <div class="pc-modal-card" role="dialog" aria-modal="true" aria-labelledby="pcModalTitle">
+      <div class="pc-modal-head">
+        <div class="pc-modal-title-wrap">
+          <strong id="pcModalTitle">对比图预览</strong>
+          <span class="pc-muted" id="pcModalMeta"></span>
+        </div>
+        <button type="button" class="pc-btn pc-btn-ghost" data-pc-close="1">关闭</button>
+      </div>
+      <div class="pc-modal-body" id="pcModalBody"></div>
+      <div class="pc-modal-foot">
+        <span class="pc-muted">预览图就是下载的图片，可直接发群。</span>
+        <a class="pc-btn pc-btn-primary" id="pcDownload" download>下载 PNG</a>
+      </div>
+    </div>
+  </div>
+</div>
