@@ -58,9 +58,9 @@ def test_current_platform_resolves_white_gallery_release_from_manifest():
 
 
 def test_current_platform_uses_one_model_table_for_all_categories():
-    version = ROOT / "frontend-modules/asset-platform/versions/1.1.12"
+    version = ROOT / "frontend-modules/asset-platform/versions/1.1.13"
     meta = json.loads((version / "module.json").read_text(encoding="utf-8"))
-    assert meta["version"] == "1.1.12"
+    assert meta["version"] == "1.1.13"
     js = (version / "module.js").read_text(encoding="utf-8")
     html = (version / "index.html").read_text(encoding="utf-8")
     # 型号表覆盖全部品类，型号是第一列，图片也作为型号参数展示
@@ -69,6 +69,7 @@ def test_current_platform_uses_one_model_table_for_all_categories():
     assert "['型号','品牌','Gaia 标准颜色','已有颜色图片','缺图颜色'" in js
     assert "图片读取当前 A 级白底图库" in js and "图片读取当前已发布白底图库" in js
     assert "category_image_total" in js and "visibleImages" in js
+    assert "data.param_fields" in js and "paramsNote" in js
     assert "按型号查看白底图片" in html
     # 不再加载 white-gallery 图片库
     assert "/frontend-modules/manifest.json" not in js
