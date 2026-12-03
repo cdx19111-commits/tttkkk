@@ -36,7 +36,7 @@
 
 | 文件 | 大小 | SHA-256 |
 | --- | ---: | --- |
-| `model_params_laptop.json` | 811 KB | `c34feef41668b9e01fdbc5564f5ec58765c055885ecbbc02ce469e537d28f830` |
+| `model_params_laptop.json` | 947 KB | `c34feef41668b9e01fdbc5564f5ec58765c055885ecbbc02ce469e537d28f830` |
 | `model_params_tablet.json` | 189 KB | `9c4de2cb7bc0ef4bfe0ac3635275f4d5fd4362e15fb32a3028093ed313536641` |
 
 格式：`{"models": {"<gaia_model_id>": {"model_name","ej_id","ej_model_name","mapping_method","params":[[name,value]]}}, "param_fields": [...]}`。
