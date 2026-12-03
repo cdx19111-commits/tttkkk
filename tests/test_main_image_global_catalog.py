@@ -51,10 +51,10 @@ def _db(tmp_path):
 
 def test_english_categories_map_to_templates():
     assert catalog._template_for("phone", "apple") == ("ios_phone", "phone")
-    assert catalog._template_for("tablet", "apple") == ("ipad", "tablet")
-    assert catalog._template_for("tablet", "xiaomi") == ("android_tablet", "tablet")
+    assert catalog._template_for("tablet", "apple") == ("tablet", "tablet")
+    assert catalog._template_for("tablet", "xiaomi") == ("tablet", "tablet")
     assert catalog._template_for("watch", "huawei") == ("watch", "watch")
-    assert catalog._template_for("laptop", "lenovo") == ("other_digital", "laptop")
+    assert catalog._template_for("laptop", "lenovo") == ("laptop", "laptop")
 
 
 def test_every_shop_gets_global_catalog_and_synthetic_outputs(tmp_path):
@@ -75,7 +75,7 @@ def test_every_shop_gets_global_catalog_and_synthetic_outputs(tmp_path):
     assert apple_phone.existing.source_path.startswith("抖音主图/shop-a/")
 
     ipad = next(t for t in shop_a if t.key == "apple:ipad10")
-    assert ipad.template_key == "ipad"
+    assert ipad.template_key == "tablet"
     assert ipad.category == "tablet"
 
     watch = next(t for t in shop_a if t.key == "huawei:watch5")
@@ -86,6 +86,17 @@ def test_every_shop_gets_global_catalog_and_synthetic_outputs(tmp_path):
     for target in shop_b:
         assert target.existing.item_id.startswith("manual:")
         assert target.existing.source_path.startswith("抖音主图/shop-b/")
+
+
+def test_sub_brand_does_not_get_parent_prefix():
+    from types import SimpleNamespace
+    from server import display_model_name
+    redmi = SimpleNamespace(model_name="Redmi K80", brand_label="小米", brand="xiaomi")
+    redmi_cn = SimpleNamespace(model_name="红米 K80", brand_label="小米", brand="xiaomi")
+    iqoo = SimpleNamespace(model_name="iQOO 12", brand_label="vivo", brand="vivo")
+    assert display_model_name(redmi) == "Redmi K80"
+    assert display_model_name(redmi_cn) == "红米 K80"
+    assert display_model_name(iqoo) == "iQOO 12"
 
 
 def test_brand_parentheses_do_not_duplicate_model_brand():

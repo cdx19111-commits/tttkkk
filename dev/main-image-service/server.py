@@ -13,9 +13,12 @@ import re
 import shutil
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import uuid
+import zipfile
+from io import BytesIO
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
@@ -27,6 +30,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.background import BackgroundTask
 
 SERVICE_ROOT = Path(__file__).resolve().parent
 if str(SERVICE_ROOT) not in sys.path:
@@ -67,6 +71,7 @@ TZ = ZoneInfo("Asia/Shanghai")
 AUTO_ENABLED = os.getenv("MAIN_IMAGE_AUTO_ENABLED", "1") == "1"
 AUTO_TIME = os.getenv("MAIN_IMAGE_AUTO_TIME", "02:30")
 AUTO_SHOPS = [x.strip() for x in os.getenv("MAIN_IMAGE_AUTO_SHOPS", ",".join(SHOP_NAMES)).split(",") if x.strip()]
+
 GALLERY_WRITE = os.getenv("MAIN_IMAGE_GALLERY_WRITE", "auto")
 SCHEDULE_LOCK = threading.Lock()
 SCHEDULE_STATE = {"enabled": AUTO_ENABLED, "time": AUTO_TIME, "shops": AUTO_SHOPS,
@@ -142,6 +147,11 @@ def _run_daily(shop_ids: list[str]) -> dict:
             conn = db()
             try:
                 for target in targets(shop_id):
+                    # Only a shop-owned active template is eligible.  Global
+                    # templates no longer exist as a fallback.
+                    if resolve_template(conn, shop_id, target.template_key) is None:
+                        local["skipped"] += 1
+                        continue
                     # The nightly job is A-grade only. B-grade tablet/watch
                     # targets remain available for explicit on-demand runs.
                     a_sources = [source for source in target.sources
@@ -333,9 +343,36 @@ def init_db() -> None:
             set template_revision=coalesce((select revision from main_templates
                                             where id=generated_mains.template_id), 0)
             where coalesce(template_revision, 0)=0""")
-        existing = conn.execute("select count(*) from main_templates").fetchone()[0]
-        if not existing:
-            seed_templates(conn)
+        # Align template categories with the business catalogue:
+        # 苹果手机 / 安卓手机 / 平板 / 手表 / 笔记本.
+        conn.execute("update main_templates set category='tablet' where category in ('ipad','android_tablet')")
+        conn.execute("update main_templates set category='laptop' where category='other_digital'")
+        conn.execute("""update main_templates set name='平板'
+            where category='tablet' and name in ('iPad','安卓平板','平板')""")
+        conn.execute("""update main_templates set name='笔记本'
+            where category='laptop' and name in ('其他数码','笔记本')""")
+        groups = {}
+        for row in conn.execute("""select id,scope,shop_id,category,version,active
+            from main_templates order by scope, shop_id, category, version desc, id desc"""):
+            key = (row["scope"], row["shop_id"], row["category"])
+            groups.setdefault(key, []).append(row)
+        for rows in groups.values():
+            active = [row for row in rows if int(row["active"] or 0)]
+            if len(active) > 1:
+                keep = active[0]["id"]
+                conn.execute(f"""update main_templates set active=0
+                    where id in ({','.join('?' for _ in active[1:])})""",
+                    [row["id"] for row in active[1:]])
+                conn.execute("update main_templates set active=1 where id=?", (keep,))
+            elif not active and rows:
+                conn.execute("update main_templates set active=1 where id=?", (rows[0]["id"],))
+        # A process restart cannot leave a live worker behind; mark stale
+        # running rows as failed so they do not block template deletion forever.
+        conn.execute("""update runs set status='failed', finished_at=?
+            where status='running'""", (now(),))
+        # Global templates are no longer a supported feature.  Keep rows for
+        # audit/rollback but hide and deactivate them.
+        conn.execute("update main_templates set active=0 where scope='global'")
         conn.commit()
 
 
@@ -348,8 +385,13 @@ def seed_templates(conn: sqlite3.Connection) -> None:
     cfg = default_configs()
     default_dir = TEMPLATE_DIR / "default"
     default_dir.mkdir(parents=True, exist_ok=True)
-    for key, template in cfg["templates"].items():
-        source = TOOL_ROOT / "templates" / f"{key}.png"
+    canonical = ("ios_phone", "android_phone", "tablet", "watch", "laptop")
+    source_names = {"tablet": "ipad.png", "laptop": "other_digital.png"}
+    for key in canonical:
+        template = cfg["templates"].get(key)
+        if not template:
+            continue
+        source = TOOL_ROOT / "templates" / source_names.get(key, f"{key}.png")
         target = default_dir / f"{key}.png"
         if not target.is_file():
             shutil.copy2(source, target)
@@ -372,14 +414,15 @@ def template_payload(row: sqlite3.Row) -> dict:
 
 
 def resolve_template(conn: sqlite3.Connection, shop_id: str, category: str):
-    row = conn.execute("""select * from main_templates
-        where active=1 and category=? and scope='shop' and shop_id=?
-        order by version desc limit 1""", (category, shop_id)).fetchone()
-    if row:
-        return row
-    return conn.execute("""select * from main_templates
-        where active=1 and category=? and scope='global'
-        order by version desc limit 1""", (category,)).fetchone()
+    aliases = {"tablet": ("tablet", "ipad", "android_tablet"),
+               "laptop": ("laptop", "other_digital")}.get(category, (category,))
+    for candidate in aliases:
+        row = conn.execute("""select * from main_templates
+            where active=1 and category=? and scope='shop' and shop_id=?
+            order by version desc limit 1""", (candidate, shop_id)).fetchone()
+        if row:
+            return row
+    return None
 
 
 def _manual_existing(shop_id: str, model_name: str, brand: str, category: str) -> ExistingMain:
@@ -575,6 +618,13 @@ def choose_source(conn: sqlite3.Connection, target: Target):
     return source, cutout, stats, reason, warning
 
 
+_GROUP_BRAND_PREFIXES = {
+    "xiaomi": ("小米", "xiaomi", "红米", "redmi"),
+    "vivo": ("vivo", "iqoo"),
+    "oppo": ("oppo", "一加", "oneplus", "realme", "真我"),
+}
+
+
 def display_model_name(target: Target) -> str:
     name = str(target.model_name or "").strip()
     brand = str(target.brand_label or "").strip()
@@ -584,6 +634,11 @@ def display_model_name(target: Target) -> str:
     if not brand:
         return name
     if key in {"apple", "苹果"} or brand.casefold() in {"apple", "苹果"}:
+        return name
+    # A Redmi / iQOO / OnePlus model already carries its own brand.  Never
+    # prepend the parent group name (小米 / vivo / OPPO) in that case.
+    aliases = _GROUP_BRAND_PREFIXES.get(key, ())
+    if any(name.casefold().startswith(alias.casefold()) for alias in aliases):
         return name
     if name.casefold().startswith(brand.casefold()):
         return name
@@ -1052,6 +1107,101 @@ def generate(payload: Optional[dict] = None):
     return {"run_id": run_id, "counts": counts, "items": results}
 
 
+@app.post("/api/v1/main-images/download-selected")
+async def download_selected(request: Request):
+    payload = await request.json()
+    shop_id = str(payload.get("shop_id") or SHOP_ID)
+    keys = list(dict.fromkeys(str(x) for x in (payload.get("model_keys") or []) if str(x)))
+    base_url = str(payload.get("base_url") or os.getenv(
+        "MAIN_IMAGE_PUBLIC_BASE_URL", "http://47.95.20.94:18090")).rstrip("/")
+    if not base_url.startswith(("http://", "https://")):
+        raise HTTPException(400, "下载链接地址无效")
+    max_items = max(1, int(os.getenv("MAIN_IMAGE_DOWNLOAD_MAX", "200")))
+    max_bytes = max(1, int(os.getenv("MAIN_IMAGE_DOWNLOAD_MAX_BYTES", str(500 * 1024 * 1024))))
+    if len(keys) > max_items:
+        raise HTTPException(400, f"单次最多下载 {max_items} 张，当前选中 {len(keys)} 张")
+    with db() as conn:
+        targets_by_key = {target.key: target for target in targets(shop_id)}
+        rows = []
+        if keys:
+            placeholders = ",".join("?" for _ in keys)
+            rows = conn.execute(f"""select * from generated_mains
+                where shop_id=? and model_key in ({placeholders})""",
+                [shop_id, *keys]).fetchall()
+    selected = []
+    for row in rows:
+        if row["status"] not in ("ok", "stale"):
+            continue
+        target = targets_by_key.get(row["model_key"])
+        path = SERVICE_V03 / row["output_path"]
+        if not target or not path.is_file():
+            continue
+        selected.append((target, row, path))
+    if not selected:
+        raise HTTPException(404, "选中的型号没有可下载的主图")
+    total_bytes = sum(path.stat().st_size for _, _, path in selected)
+    if total_bytes > max_bytes:
+        raise HTTPException(413, f"选中图片约 {total_bytes // 1024 // 1024}MB，超过单次下载限制")
+
+    # Build the manifest first; names must exactly match the files in the ZIP.
+    used_names = {}
+    manifest = []
+    for target, row, path in selected:
+        raw = display_model_name(target) or target.key
+        safe = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", raw).strip() or target.key
+        filename = f"{safe}.png"
+        if filename in used_names:
+            suffix = target.key.replace(":", "_")
+            filename = f"{safe}_{suffix}.png"
+        counter = 2
+        while filename in used_names:
+            filename = f"{safe}_{counter}.png"
+            counter += 1
+        used_names[filename] = True
+        url = (f"{base_url}/api/v1/main-images/output?shop_id={quote(str(shop_id))}"
+               f"&model_key={quote(target.key, safe='')}")
+        manifest.append((filename, url, path))
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+    except Exception as exc:
+        raise HTTPException(500, "下载清单组件不可用") from exc
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "主图清单"
+    sheet.append(["图片名称", "图片链接"])
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+    for filename, url, _ in manifest:
+        sheet.append([filename, url])
+        link_cell = sheet.cell(row=sheet.max_row, column=2)
+        link_cell.hyperlink = url
+        link_cell.font = Font(color="0563C1", underline="single")
+    sheet.column_dimensions["A"].width = 40
+    sheet.column_dimensions["B"].width = 100
+    sheet.freeze_panes = "A2"
+    excel = BytesIO()
+    workbook.save(excel)
+
+    temp = tempfile.NamedTemporaryFile(prefix="main-images-", suffix=".zip", delete=False)
+    temp.close()
+    try:
+        with zipfile.ZipFile(temp.name, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("主图清单.xlsx", excel.getvalue())
+            for filename, _, path in manifest:
+                archive.write(path, filename)
+    except Exception:
+        try:
+            os.unlink(temp.name)
+        except OSError:
+            pass
+        raise
+    zip_name = f"主图_{shop_id}_{datetime.now(TZ).strftime('%Y%m%d_%H%M')}.zip"
+    return FileResponse(temp.name, media_type="application/zip",
+                        filename=zip_name,
+                        background=BackgroundTask(lambda: os.path.exists(temp.name) and os.unlink(temp.name)))
+
+
 @app.get("/api/v1/main-images/output")
 def output(shop_id: str, model_key: str):
     with db() as conn:
@@ -1220,6 +1370,11 @@ def current_run(shop_id: str = SHOP_ID):
     with db() as conn:
         row = conn.execute("""select * from runs where scope=?
             order by started_at desc limit 1""", (shop_id,)).fetchone()
+        if row and row["status"] == "running" and not RUN_LOCK.locked():
+            conn.execute("""update runs set status='failed', finished_at=?
+                where run_id=?""", (now(), row["run_id"]))
+            conn.commit()
+            row = conn.execute("select * from runs where run_id=?", (row["run_id"],)).fetchone()
         return {"run": _run_payload(conn, row) if row else None}
 
 
@@ -1237,13 +1392,13 @@ def templates(shop_id: str = SHOP_ID, category: str = "", all: bool = False):
     state = "1=1" if all else "active=1"
     with db() as conn:
         if category:
-            rows = conn.execute(f"""select * from main_templates where {state} and category=?
-                and (scope='global' or (scope='shop' and shop_id=?))
-                order by scope desc, version desc""", (category, shop_id)).fetchall()
+            rows = conn.execute(f"""select * from main_templates where {state}
+                and scope='shop' and shop_id=? and category=?
+                order by version desc""", (shop_id, category)).fetchall()
         else:
             rows = conn.execute(f"""select * from main_templates where {state}
-                and (scope='global' or (scope='shop' and shop_id=?))
-                order by category, scope desc, version desc""", (shop_id,)).fetchall()
+                and scope='shop' and shop_id=?
+                order by category, version desc""", (shop_id,)).fetchall()
     return {"items": [template_payload(row) for row in rows]}
 
 
@@ -1262,8 +1417,7 @@ def activate_template(template_id: int):
     return template_payload(new)
 
 
-TEMPLATE_CATEGORIES = {"ios_phone", "android_phone", "ipad",
-                       "android_tablet", "watch", "other_digital"}
+TEMPLATE_CATEGORIES = {"ios_phone", "android_phone", "tablet", "watch", "laptop"}
 
 
 @app.delete("/api/v1/main-images/templates/{template_id}")
@@ -1272,9 +1426,7 @@ def delete_template(template_id: int):
         row = conn.execute("select * from main_templates where id=?", (template_id,)).fetchone()
         if not row:
             raise HTTPException(404, "模板不存在")
-        running = conn.execute(
-            "select run_id from runs where status='running' limit 1").fetchone()
-        if running:
+        if RUN_LOCK.locked():
             raise HTTPException(409, "当前有批量生成任务正在运行，请等任务结束后再删除模板")
         image_path = row["image_path"]
         was_active = bool(int(row["active"] or 0))
@@ -1342,11 +1494,11 @@ async def move_template_category(template_id: int, request: Request):
 
 
 @app.get("/api/v1/main-images/template-sample")
-def template_sample(category: str = "ios_phone"):
+def template_sample(category: str = "ios_phone", shop_id: str = SHOP_ID):
     with db() as conn:
         row = conn.execute("""select image_path from main_templates
-            where scope='global' and category=? and active=1
-            order by version desc limit 1""", (category,)).fetchone()
+            where scope='shop' and shop_id=? and category=? and active=1
+            order by version desc limit 1""", (shop_id, category)).fetchone()
     if not row or not Path(row["image_path"]).is_file():
         raise HTTPException(404, "模板示例不存在")
     return FileResponse(row["image_path"], media_type="image/png",
@@ -1458,11 +1610,12 @@ async def upload_template(shop_id: str = Form(""), category: str = Form(...),
             raise
         except Exception as exc:
             raise HTTPException(422, "模板图无法解码") from exc
-        scope = "shop" if shop_id else "global"
+        shop_id = shop_id or SHOP_ID
+        scope = "shop"
         with db() as conn:
             version = conn.execute("""select coalesce(max(version),0)+1 from main_templates
-                where scope=? and shop_id=? and category=?""", (scope, shop_id, category)).fetchone()[0]
-            base = TEMPLATE_DIR / scope / (shop_id or "default") / category
+                where scope='shop' and shop_id=? and category=?""", (shop_id, category)).fetchone()[0]
+            base = TEMPLATE_DIR / "shop" / shop_id / category
             base.mkdir(parents=True, exist_ok=True)
             image_path = base / f"v{version}.png"
             staging = image_path.with_name(image_path.name + f".{uuid.uuid4().hex}.tmp")
@@ -1484,10 +1637,7 @@ async def upload_template(shop_id: str = Form(""), category: str = Form(...),
             cfg = dict(cfg)
             cfg["template_path"] = str(image_path)
             # Shop uploads stay inactive until the business saves the layout editor.
-            active = 0 if scope == "shop" else 1
-            if active:
-                conn.execute("update main_templates set active=0 where scope=? and shop_id=? and category=?",
-                             (scope, shop_id, category))
+            active = 0
             cur = conn.execute("""insert into main_templates
                 (scope, shop_id, category, name, image_path, config_json, version, active, created_at)
                 values (?,?,?,?,?,?,?,?,?)""",

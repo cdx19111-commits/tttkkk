@@ -245,10 +245,10 @@ def _template_for(category: str, brand_group_value: str) -> tuple[str, str]:
     if normalized == "phone":
         return ("ios_phone" if brand_group_value == "apple" else "android_phone", "phone")
     if normalized == "tablet":
-        return ("ipad" if brand_group_value == "apple" else "android_tablet", "tablet")
+        return ("tablet", "tablet")
     if normalized == "watch":
         return ("watch", "watch")
-    return ("other_digital", "laptop")
+    return ("laptop", "laptop")
 
 
 def _parse_item(source_path: str):

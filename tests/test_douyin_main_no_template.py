@@ -3,7 +3,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = ROOT / "frontend-modules/douyin-main/versions/1.0.29"
+VERSION = ROOT / "frontend-modules/douyin-main/versions/1.0.31"
 
 
 def test_layout_editor_has_same_row_template_toggle():
@@ -53,3 +53,15 @@ def test_editor_uses_original_product_and_disables_custom_text_in_no_template_mo
     assert "mode=original" not in js
     assert "$('dyLayoutTextInput').disabled = enabled" in js
     assert "无模板模式使用型号名" in js
+
+
+def test_template_categories_match_business_catalogue():
+    js = (VERSION / "module.js").read_text(encoding="utf-8")
+    html = (VERSION / "index.html").read_text(encoding="utf-8")
+
+    assert "tablet: '平板'" in js
+    assert "laptop: '笔记本'" in js
+    assert 'value="tablet"' in html
+    assert 'value="laptop"' in html
+    assert "android_tablet" not in js
+    assert "other_digital" not in js

@@ -32,6 +32,14 @@ def service_db(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "TEMPLATE_DIR", template_dir)
     monkeypatch.setattr(server, "SERVICE_DB", data_dir / "main_images.db")
     server.init_db()
+    with sqlite3.connect(server.SERVICE_DB) as conn:
+        conn.execute("""insert into main_templates
+            (scope, shop_id, category, name, image_path, config_json, version,
+             revision, active, created_at)
+            values ('shop', '129675602', 'ios_phone', '苹果手机', '/tmp/test.png',
+                    '{"product_image": {}, "product_name": {}}', 1, 1, 1,
+                    '2026-12-02T00:00:00')""")
+        conn.commit()
     return server.SERVICE_DB
 
 
@@ -56,20 +64,25 @@ def test_revision_columns_exist_after_migration(service_db):
     with sqlite3.connect(service_db) as conn:
         template_cols = {row[1] for row in conn.execute("pragma table_info(main_templates)")}
         generated_cols = {row[1] for row in conn.execute("pragma table_info(generated_mains)")}
+        categories = {row[0] for row in conn.execute("select distinct category from main_templates")}
     assert "revision" in template_cols
     assert "template_revision" in generated_cols
+    assert categories == {"ios_phone"}
+    assert not any(row[0] == "global" for row in sqlite3.connect(service_db).execute(
+        "select scope from main_templates"))
 
 
 def test_daily_task_runs_all_shops_but_skips_b_only_models(service_db, monkeypatch):
     class FakeTarget:
-        def __init__(self, quality):
+        def __init__(self, quality, template_key="ios_phone"):
             self.sources = [SimpleNamespace(quality=quality)]
             self.key = f"key-{quality}"
+            self.template_key = template_key
 
     calls = []
 
     def fake_targets(shop_id):
-        return [FakeTarget("A"), FakeTarget("B")]
+        return [FakeTarget("A"), FakeTarget("B"), FakeTarget("A", "laptop")]
 
     def fake_generate(conn, target, force, run_id):
         calls.append((target.key, force))
@@ -77,12 +90,14 @@ def test_daily_task_runs_all_shops_but_skips_b_only_models(service_db, monkeypat
 
     monkeypatch.setattr(server, "targets", fake_targets)
     monkeypatch.setattr(server, "generate_one", fake_generate)
+    monkeypatch.setattr(server, "resolve_template",
+                        lambda conn, shop, category: object() if category == "ios_phone" else None)
 
     counts = server._run_daily(["shop-a", "shop-b"])
 
     assert calls == [("key-A", False), ("key-A", False)]
     assert counts["ok"] == 2
-    assert counts["skipped"] == 2
+    assert counts["skipped"] == 4
 
 
 def test_backup_retention_keeps_newest_runs(monkeypatch, tmp_path):

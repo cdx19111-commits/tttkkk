@@ -151,6 +151,54 @@
         "auto_shrink": true,
         "bold": true
       }
+    },
+    "tablet": {
+      "name": "平板",
+      "template_path": "/Users/a162023/Documents/tttkkk-zrt-20261125-01/dev/main-image-tool/templates/ipad.png",
+      "product_image": {
+        "center_x": 790,
+        "center_y": 560,
+        "max_width": 638,
+        "max_height": 550,
+        "fit_mode": "contain",
+        "add_shadow": false,
+        "auto_crop_square": false,
+        "square_size": 0
+      },
+      "product_name": {
+        "center_x": 780,
+        "center_y": 180,
+        "font_size": 50,
+        "color": "#1a1a1a",
+        "max_width": 540,
+        "align": "center",
+        "auto_shrink": true,
+        "bold": true
+      }
+    },
+    "laptop": {
+      "name": "笔记本",
+      "template_path": "/Users/a162023/Documents/tttkkk-zrt-20261125-01/dev/main-image-tool/templates/other_digital.png",
+      "product_image": {
+        "center_x": 790,
+        "center_y": 550,
+        "max_width": 572,
+        "max_height": 660,
+        "fit_mode": "contain",
+        "add_shadow": false,
+        "auto_crop_square": false,
+        "square_size": 0
+      },
+      "product_name": {
+        "center_x": 580,
+        "center_y": 170,
+        "font_size": 50,
+        "color": "#1a1a1a",
+        "max_width": 520,
+        "align": "center",
+        "auto_shrink": true,
+        "bold": true
+      }
     }
   }
 }
