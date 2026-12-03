@@ -1,0 +1,70 @@
+<div class="pc-app">
+  <div class="pc-head">
+    <div class="pc-head-text">
+      <div class="pc-eyebrow">GAIA 型号库 × 参数库</div>
+      <p class="pc-sub">按品牌挑 2–6 个型号，参数会跟着型号自动更新；默认勾选有差异的项。</p>
+    </div>
+    <div class="pc-head-actions">
+      <button type="button" class="pc-btn pc-btn-primary" id="pcPreview" disabled>生成对比图</button>
+    </div>
+  </div>
+
+  <section class="pc-picker" aria-labelledby="pcPickerTitle">
+    <div class="pc-picker-head">
+      <h3 id="pcPickerTitle">1. 选型号</h3>
+      <span class="pc-muted" id="pcPickerHint">0/6</span>
+    </div>
+    <div class="pc-chips" id="pcChips"></div>
+    <div class="pc-brands" id="pcBrands" role="group" aria-label="按品牌筛选"></div>
+    <div class="pc-model-tools">
+      <input type="search" class="pc-input" id="pcModelSearch" placeholder="型号多时再搜（可选）" autocomplete="off" aria-label="搜索型号">
+      <span class="pc-muted" id="pcModelCount"></span>
+    </div>
+    <div class="pc-models" id="pcModels"></div>
+    <p class="pc-note" id="pcNote" aria-live="polite"></p>
+  </section>
+
+  <section class="pc-params" aria-labelledby="pcParamTitle">
+    <div class="pc-params-head">
+      <h3 id="pcParamTitle">2. 选参数</h3>
+      <button type="button" class="pc-btn pc-btn-ghost" id="pcParamBtn" aria-expanded="false" disabled>先选型号</button>
+      <span class="pc-muted" id="pcParamHint"></span>
+      <span class="pc-count" id="pcCount"></span>
+    </div>
+    <div class="pc-param-pop" id="pcParamPop" hidden>
+      <div class="pc-param-tools">
+        <input type="search" class="pc-input pc-input-sm" id="pcParamSearch" placeholder="搜参数名，例如：电池、屏幕" autocomplete="off" aria-label="搜索参数">
+        <button type="button" class="pc-btn pc-btn-ghost" data-pc-param-action="diff">只选差异</button>
+        <button type="button" class="pc-btn pc-btn-ghost" data-pc-param-action="all">全选</button>
+        <button type="button" class="pc-btn pc-btn-ghost" data-pc-param-action="none">清空</button>
+      </div>
+      <div class="pc-param-list" id="pcParamList"></div>
+    </div>
+  </section>
+
+  <section class="pc-table-wrap" aria-live="polite">
+    <p class="pc-empty" id="pcEmpty">先在上面添加型号。</p>
+    <table class="pc-table" id="pcTable" hidden>
+      <thead id="pcTableHead"></thead>
+      <tbody id="pcTableBody"></tbody>
+    </table>
+  </section>
+
+  <div class="pc-modal" id="pcModal" hidden>
+    <div class="pc-modal-backdrop" data-pc-close="1"></div>
+    <div class="pc-modal-card" role="dialog" aria-modal="true" aria-labelledby="pcModalTitle">
+      <div class="pc-modal-head">
+        <div class="pc-modal-title-wrap">
+          <strong id="pcModalTitle">对比图预览</strong>
+          <span class="pc-muted" id="pcModalMeta"></span>
+        </div>
+        <button type="button" class="pc-btn pc-btn-ghost" data-pc-close="1">关闭</button>
+      </div>
+      <div class="pc-modal-body" id="pcModalBody"></div>
+      <div class="pc-modal-foot">
+        <span class="pc-muted">预览图就是下载的图片；点击图片可放大查看原图。</span>
+        <a class="pc-btn pc-btn-primary" id="pcDownload" download>下载 PNG</a>
+      </div>
+    </div>
+  </div>
+</div>
