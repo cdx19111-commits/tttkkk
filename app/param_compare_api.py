@@ -37,6 +37,7 @@ DEFAULT_KEY_PARAMS = [
 ]
 MAX_PARAMS = 40
 CACHE_TTL_SECONDS = 30 * 24 * 3600
+CACHE_VERSION = "v2"  # 提示词/结构变化时递增，避免命中旧结论
 
 _YI = 100_000_000
 _WAN = 10_000
@@ -202,11 +203,11 @@ def judge(name: str, left: str, right: str) -> tuple[str, str] | tuple[None, str
 
 # ---------- 大模型 ----------
 
-_PROMPT = """你是手机参数对比助手。下面是「主型号」和「竞品」的参数。
+_PROMPT = """你是手机参数对比助手。下面是「主型号」和「竞品」的参数，每行带初步判定（主型号优 / 竞品优 / 持平 / 待判）。
 要求：
-1. 对每个待判参数给出 winner：left（主型号更好）/ right（竞品更好）/ tie（持平）。
+1. 只对「待判」参数给出 winner：left（主型号更好）/ right（竞品更好）/ tie（持平）；已判定的不要改。
 2. 只依据给定数据判断，不要引入外部知识，不要编造参数值。
-3. summary 用 2-4 句中文，突出主型号的优势，引用具体数值；语气客观，不夸大。
+3. summary 用 2-4 句中文，突出主型号的优势，引用具体数值；必须和判定一致——判为「持平」的参数不能说成「更高/更好」。
 4. note 用 1 句中文说明竞品占优的地方；竞品没有优势时给空字符串。
 只输出 JSON：{"verdicts":[{"param":"参数名","winner":"left|right|tie"}],"summary":"...","note":"..."}"""
 
@@ -218,8 +219,9 @@ def _call_llm(models: dict[str, dict], left: dict, right: dict, rows: list[dict]
     base = (os.getenv("DEEPSEEK_BASE_URL") or "https://api.deepseek.com").rstrip("/")
     model = os.getenv("DEEPSEEK_MODEL") or "deepseek-chat"
     pending = [row["name"] for row in rows if row["winner"] is None]
+    labels = {"left": "主型号优", "right": "竞品优", "tie": "持平", "unknown": "数据缺失", None: "待判"}
     table = "\n".join(
-        f"- {row['name']}：主型号={row['left'] or '无'}；竞品={row['right'] or '无'}"
+        f"- {row['name']}：主型号={row['left'] or '无'}；竞品={row['right'] or '无'}；初步判定={labels.get(row['winner'], '待判')}"
         for row in rows
     )
     user = (
@@ -258,7 +260,7 @@ def _cache_key(left: str, right: str, params: list[str]) -> str:
         version = f"{stat.st_mtime_ns}:{stat.st_size}"
     except OSError:
         version = "missing"
-    raw = json.dumps([left, right, params, version], ensure_ascii=False)
+    raw = json.dumps([CACHE_VERSION, left, right, params, version], ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
