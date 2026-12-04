@@ -1,4 +1,4 @@
-"""Read-only phone listing API for the authenticated internal service clients."""
+"""Read-only phone/tablet listing API for the authenticated internal service clients."""
 from __future__ import annotations
 
 import hashlib
@@ -20,6 +20,15 @@ from . import brands
 
 router = APIRouter(prefix="/openapi/v1", tags=["Douyin listing API"])
 GAIA_POOL_PATH = Path(os.getenv("GAIA_MODEL_POOL_PATH", "/app/app/gaia_runtime/gaia_model_pool.json"))
+GAIA_TABLET_POOL_PATH = Path(os.getenv("GAIA_TABLET_POOL_PATH",
+                                       "/app/gaia_runtime/gaia_model_pool_tablet.json"))
+# 已接入接口的品类。laptop / watch 尚未接入：laptop 仍在治理，watch 资产不足。
+# pool_labels 用来从品类池里筛出该品类的型号；dir_names 是飞书/抖音主图目录名。
+CATALOG_SPECS = {
+    "phone": {"pool_labels": ("手机",), "dir_names": ("手机", "phone")},
+    "tablet": {"pool_labels": ("平板电脑", "平板"), "dir_names": ("平板", "平板电脑")},
+}
+SUPPORTED_CATEGORIES = tuple(CATALOG_SPECS)
 # The requirement says 3 MB; use decimal MB so the implementation does not
 # accidentally accept files above 3,000,000 bytes.
 MAX_IMAGE_BYTES = 3_000_000
@@ -131,26 +140,39 @@ def _model_aliases(model: dict) -> set[str]:
     return {_norm(name) for name in names if _norm(name)}
 
 
-def _gaia_pool() -> tuple[list[dict], dict[str, dict]]:
+def _pool_path(category: str) -> Path:
+    return GAIA_TABLET_POOL_PATH if category == "tablet" else GAIA_POOL_PATH
+
+
+def _check_category(category: str) -> str:
+    value = str(category or "").strip().lower()
+    if value not in SUPPORTED_CATEGORIES:
+        raise ListingAPIError(400, "INVALID_ARGUMENT",
+                              "暂只支持 category=phone 或 tablet")
+    return value
+
+
+def _gaia_pool(category: str = "phone") -> tuple[list[dict], dict[str, dict]]:
     try:
-        payload = json.loads(GAIA_POOL_PATH.read_text(encoding="utf-8"))
+        payload = json.loads(_pool_path(category).read_text(encoding="utf-8"))
         models = payload["models"]
         if not isinstance(models, list) or not models:
             raise ValueError("models must be a non-empty list")
+        labels = CATALOG_SPECS[category]["pool_labels"]
         by_id: dict[str, dict] = {}
         for entry in models:
             mid = str(entry.get("model_id") or "").strip()
             if not mid or mid in by_id:
                 raise ValueError("Gaia model IDs are missing or duplicated")
-            if "手机" not in str(entry.get("category") or ""):
+            if not any(label in str(entry.get("category") or "") for label in labels):
                 continue
             by_id[mid] = entry
         if not by_id:
-            raise ValueError("Gaia snapshot contains no phone models")
+            raise ValueError("Gaia snapshot contains no models for " + category)
         return list(by_id.values()), by_id
     except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
         raise ListingAPIError(503, "MODEL_INDEX_UNAVAILABLE",
-                              "Gaia 手机型号索引暂不可用") from None
+                              "Gaia 型号索引暂不可用（" + category + "）") from None
 
 
 def _check_shop(request: Request, shop_id: str) -> None:
@@ -160,8 +182,9 @@ def _check_shop(request: Request, shop_id: str) -> None:
         raise ListingAPIError(403, "FORBIDDEN", "该 Token 无权访问此店铺")
 
 
-def _resolve_model(model_id: str, brand: str, model_name: str) -> tuple[dict | None, str, list[dict]]:
-    models, by_id = _gaia_pool()
+def _resolve_model(model_id: str, brand: str, model_name: str,
+                   category: str = "phone") -> tuple[dict | None, str, list[dict]]:
+    models, by_id = _gaia_pool(category)
     requested_brand = brands.brand_key(brand) if brand else ""
     name_key = _norm(model_name)
     if model_id:
@@ -188,7 +211,7 @@ def _resolve_model(model_id: str, brand: str, model_name: str) -> tuple[dict | N
     return None, "not_found", []
 
 
-def _model_output(model: dict) -> dict:
+def _model_output(model: dict, category: str = "phone") -> dict:
     return {"brand_id": str(model.get("brand_id") or ""),
             "brand_name": str(model.get("gaia_brand") or model.get("brand") or ""),
             "brand_aliases": sorted(_brand_aliases_for(model)),
@@ -197,7 +220,7 @@ def _model_output(model: dict) -> dict:
             "model_name": str(model.get("model") or ""),
             "aliases": sorted(x for x in _model_aliases(model)
                               if x != _norm(model.get("model") or "")),
-            "category": "phone",
+            "category": category,
             "colors": list(model.get("colors") or [])}
 
 
@@ -303,14 +326,15 @@ def _evaluate_white(row: dict) -> dict:
             "sha256": sha, "path": path, "format": fmt}
 
 
-def _white_rows(model_id: str) -> list[dict]:
+def _white_rows(category: str, model_id: str) -> list[dict]:
     with assets_api.db() as conn:
         rows = conn.execute("""select * from image_assets
-            where coalesce(category,'phone')='phone' and model_id=?
+            where coalesce(category,'phone')=? and model_id=?
               and coalesce(quality_level,'B')='A'
               and coalesce(asset_kind,'white')='white'
+              and coalesce(publish_state,'') <> 'restricted'
             order by coalesce(standard_color,''), coalesce(display_filename,filename), id""",
-            (model_id,)).fetchall()
+            (category, model_id)).fetchall()
     evaluated: list[dict] = []
     seen: set[str] = set()
     for db_row in rows:
@@ -328,7 +352,18 @@ def _white_rows(model_id: str) -> list[dict]:
     return evaluated
 
 
-def _phone_model_path(path_text: str, shop_id: str, model: dict) -> bool:
+def _path_matches_brand(segment: str, expected_brands: set[str]) -> bool:
+    """品牌目录既可能精确等于品牌名，也可能是「一加平板」这种品牌+品类写法。"""
+    key = _norm(segment)
+    if not key:
+        return False
+    for brand_key in expected_brands:
+        if key == brand_key or key.startswith(brand_key):
+            return True
+    return False
+
+
+def _catalog_model_path(path_text: str, shop_id: str, model: dict, category: str) -> bool:
     parts = str(path_text or "").strip("/").split("/")
     if len(parts) < 5 or parts[0] != "抖音主图" or parts[1] != shop_id:
         return False
@@ -338,7 +373,9 @@ def _phone_model_path(path_text: str, shop_id: str, model: dict) -> bool:
                      if _norm(segment) in model_names]
     expected_brands = {_norm(x) for x in _brand_aliases_for(model) if _norm(x)}
     expected_brands |= {_norm(model.get("brand") or ""), _norm(model.get("gaia_brand") or "")}
-    has_brand_in_path = any(_norm(segment) in expected_brands for segment in directory_parts)
+    category_dirs = {_norm(x) for x in CATALOG_SPECS[category]["dir_names"]}
+    has_brand_in_path = any(_path_matches_brand(segment, expected_brands)
+                            for segment in directory_parts)
     file_stem = Path(parts[-1]).stem
     file_key = _norm(file_stem)
     exact_model_file = file_key in model_names or any(
@@ -349,14 +386,14 @@ def _phone_model_path(path_text: str, shop_id: str, model: dict) -> bool:
         return False
     for model_index in model_indexes:
         preceding = directory_parts[:model_index]
-        has_brand = any(_norm(segment) in expected_brands for segment in preceding)
-        has_phone = any(_norm(segment) in {_norm("手机"), _norm("phone")} for segment in preceding)
-        if has_brand and (has_phone or model_index >= 1):
+        has_brand = any(_path_matches_brand(segment, expected_brands) for segment in preceding)
+        has_category = any(_norm(segment) in category_dirs for segment in preceding)
+        if has_brand and (has_category or model_index >= 1):
             return True
     return False
 
 
-def _main_rows(shop_id: str, model: dict) -> list[dict]:
+def _main_rows(shop_id: str, model: dict, category: str) -> list[dict]:
     prefix = f"抖音主图/{shop_id}/"
     with assets_api.db() as conn:
         tables = {r[0] for r in conn.execute("select name from sqlite_master where type='table'")}
@@ -370,7 +407,7 @@ def _main_rows(shop_id: str, model: dict) -> list[dict]:
     seen: set[str] = set()
     for db_row in rows:
         row = dict(db_row)
-        if not _phone_model_path(row.get("source_path", ""), shop_id, model):
+        if not _catalog_model_path(row.get("source_path", ""), shop_id, model, category):
             continue
         path = _asset_path(str(row.get("local_path") or ""))
         if path is None:
@@ -402,10 +439,11 @@ def _updated_at(value: object) -> str:
         return ""
 
 
-def _pool_updated_at() -> str:
+def _pool_updated_at(category: str = "phone") -> str:
     try:
         from datetime import datetime, timezone
-        return datetime.fromtimestamp(GAIA_POOL_PATH.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
+        return datetime.fromtimestamp(_pool_path(category).stat().st_mtime,
+                                      timezone.utc).isoformat(timespec="seconds")
     except OSError:
         return ""
 
@@ -510,14 +548,13 @@ def _color_results(colors: list[str], eligible: list[dict], excluded: list[dict]
 
 
 def _resolve(request_data: ResolveRequest, request: Request) -> dict:
-    if request_data.category != "phone":
-        raise ListingAPIError(400, "INVALID_ARGUMENT", "首期只支持 category=phone")
+    category = _check_category(request_data.category)
     if request_data.options.include_unpublished:
         raise ListingAPIError(400, "INVALID_ARGUMENT", "服务 API 只返回业务可用的 A 级图片")
     shop_id = request_data.shop_id.strip()
     _check_shop(request, shop_id)
-    model, level, candidates = _resolve_model(request_data.model_id,
-                                              request_data.brand, request_data.model)
+    model, level, candidates = _resolve_model(request_data.model_id, request_data.brand,
+                                              request_data.model, category)
     request_id = request_data.request_id or getattr(request.state, "request_id", "")
     if model is None:
         if level == "ambiguous":
@@ -536,9 +573,9 @@ def _resolve(request_data: ResolveRequest, request: Request) -> dict:
                                                      "color_matched": 0}}
 
     model_id = str(model.get("model_id") or "")
-    main_rows = _main_rows(shop_id, model)
+    main_rows = _main_rows(shop_id, model, category)
     main_found = bool(main_rows)
-    white_rows = _white_rows(model_id)
+    white_rows = _white_rows(category, model_id)
     eligible = [r for r in white_rows if r["_qualification"]["status"] == "eligible"]
     excluded = [r for r in white_rows if r["_qualification"]["status"] != "eligible"]
     eligible.sort(key=lambda r: (_norm(r.get("standard_color")),
@@ -574,7 +611,7 @@ def _resolve(request_data: ResolveRequest, request: Request) -> dict:
                              "eligibility_status": q["status"],
                              "reason_code": q["reasons"][0]["code"] if q["reasons"] else "unknown",
                              "reason_text": q["reasons"][0]["text"] if q["reasons"] else "无法判定"})
-    output_model = _model_output(model)
+    output_model = _model_output(model, category)
     return {"request_id": request_id, "matched": True,
             "match": {"level": level, **output_model},
             "main": main, "main_candidates": main_candidates,
@@ -596,7 +633,7 @@ def _resolve(request_data: ResolveRequest, request: Request) -> dict:
                                "main_eligible": int(len(main_rows) == 1),
                                "color_total": len(request_data.colors),
                                "color_matched": len(request_data.colors) - len(missing_colors)},
-            "gallery_version": "phone-A-v1"}
+            "gallery_version": category + "-A-v1"}
 
 
 @router.get("/listing/models")
@@ -604,9 +641,8 @@ def listing_models(request: Request, category: str = "phone", brand: str = "",
                    q: str = "", model_id: str = "", model_name: str = "",
                    limit: int = Query(default=20, ge=1, le=200),
                    offset: int = Query(default=0, ge=0)):
-    if category != "phone":
-        raise ListingAPIError(400, "INVALID_ARGUMENT", "首期只支持 category=phone")
-    models, _by_id = _gaia_pool()
+    category = _check_category(category)
+    models, _by_id = _gaia_pool(category)
     candidates = models
     if brand:
         brand_key = brands.brand_key(brand)
@@ -627,13 +663,13 @@ def listing_models(request: Request, category: str = "phone", brand: str = "",
     page = candidates[offset:offset + limit]
     items = []
     for model in page:
-        white_rows = _white_rows(str(model.get("model_id") or ""))
-        item = _model_output(model)
+        white_rows = _white_rows(category, str(model.get("model_id") or ""))
+        item = _model_output(model, category)
         item.update({"color_count": len(model.get("colors") or []),
                      "white_total": len(white_rows),
                      "white_eligible": sum(r["_qualification"]["status"] == "eligible" for r in white_rows),
                      "has_main_by_shop": {},
-                     "updated_at": _updated_at(model.get("updated_at")) or _pool_updated_at()})
+                     "updated_at": _updated_at(model.get("updated_at")) or _pool_updated_at(category)})
         items.append(item)
     return {"request_id": getattr(request.state, "request_id", ""),
             "total": len(candidates), "limit": limit, "offset": offset,
@@ -696,8 +732,9 @@ def _download_row(image_id: str, request: Request) -> tuple[dict, Path, str, str
     # Resolve against both stores instead of depending on undocumented ID prefixes.
     with assets_api.db() as conn:
         white_row = conn.execute("""select * from image_assets where id=? and
-            coalesce(category,'phone')='phone' and coalesce(quality_level,'B')='A'
-            and coalesce(asset_kind,'white')='white'""", (image_id,)).fetchone()
+            coalesce(category,'phone') in ('phone','tablet') and coalesce(quality_level,'B')='A'
+            and coalesce(asset_kind,'white')='white'
+            and coalesce(publish_state,'') <> 'restricted'""", (image_id,)).fetchone()
     if white_row:
         row = dict(white_row)
         source = "white_library"

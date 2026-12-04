@@ -125,7 +125,7 @@ def test_gateway_docs_is_only_a_redirect_to_versioned_frontend(monkeypatch,tmp_p
 def test_integration_model_matching_does_not_merge_pro_or_max(monkeypatch):
     models=[{'model_id':'base','model':'苹果 iPhone 13','brand':'Apple'},
             {'model_id':'pro','model':'苹果 iPhone 13 Pro','brand':'Apple'}]
-    monkeypatch.setattr(listing_api,'_gaia_pool',lambda:(models,{m['model_id']:m for m in models}))
+    monkeypatch.setattr(listing_api,'_gaia_pool',lambda category="phone":(models,{m['model_id']:m for m in models}))
     model,level,_=listing_api._resolve_model('', '苹果', 'iPhone 13')
     assert model['model_id']=='base'
     model,level,_=listing_api._resolve_model('', '苹果', 'iPhone 13 Pro')
