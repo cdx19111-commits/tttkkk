@@ -9,7 +9,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_ROOT = ROOT / "frontend-modules" / "param-compare"
-REQUIRED_IDS = ("pcBrands", "pcModels", "pcModelSearch", "pcModelCount", "pcChips",
+REQUIRED_IDS = ("pcSlotLeft", "pcSlotRight", "pcLeftName", "pcRightName",
+                "pcBrands", "pcModels", "pcModelSearch", "pcModelCount",
                 "pcParamBtn", "pcParamPop", "pcParamList", "pcParamSearch",
                 "pcTable", "pcTableBody", "pcPreview", "pcModal", "pcModalBody", "pcDownload")
 

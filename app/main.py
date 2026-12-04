@@ -25,6 +25,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from . import api_keys, storage_contract
 from .api_proxy import router as api_proxy_router
+from .param_compare_api import router as param_compare_router
 
 APP_DIR = Path(__file__).resolve().parent
 
@@ -142,6 +143,7 @@ app = FastAPI(title="商品图片资产库", version="1.2.1-uni",
               docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(SessionAuthMiddleware)
 app.include_router(api_proxy_router)
+app.include_router(param_compare_router)
 
 
 @app.on_event("startup")
