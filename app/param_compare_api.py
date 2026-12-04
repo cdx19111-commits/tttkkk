@@ -37,7 +37,7 @@ DEFAULT_KEY_PARAMS = [
 ]
 MAX_PARAMS = 40
 CACHE_TTL_SECONDS = 30 * 24 * 3600
-CACHE_VERSION = "v2"  # 提示词/结构变化时递增，避免命中旧结论
+CACHE_VERSION = "v4"  # 提示词/结构变化时递增，避免命中旧结论
 
 _YI = 100_000_000
 _WAN = 10_000
@@ -203,13 +203,14 @@ def judge(name: str, left: str, right: str) -> tuple[str, str] | tuple[None, str
 
 # ---------- 大模型 ----------
 
-_PROMPT = """你是手机参数对比助手。下面是「主型号」和「竞品」的参数，每行带初步判定（主型号优 / 竞品优 / 持平 / 待判）。
+_PROMPT = """你是手机参数对比文案助手。下面是「主型号」和「对比机型」的参数，每行带初步判定。
 要求：
-1. 只对「待判」参数给出 winner：left（主型号更好）/ right（竞品更好）/ tie（持平）；已判定的不要改。
+1. 只对「待判」参数给出 winner：left（主型号更好）/ right（对比机型更好）/ tie（持平）；已判定的不要改。
 2. 只依据给定数据判断，不要引入外部知识，不要编造参数值。
-3. summary 用 2-4 句中文，突出主型号的优势，引用具体数值；必须和判定一致——判为「持平」的参数不能说成「更高/更好」。
-4. note 用 1 句中文说明竞品占优的地方；竞品没有优势时给空字符串。
-只输出 JSON：{"verdicts":[{"param":"参数名","winner":"left|right|tie"}],"summary":"...","note":"..."}"""
+3. summary 用 1-3 句中文，只写主型号占优的参数：强在哪、强多少（引用具体数值）；持平项和落后项都不要写。
+4. summary 里不要出现「竞品」「对手」「对方」等字眼，也不要提主型号落后或不足的项。
+5. 语气像给消费者看的商品介绍，客观、不夸张。
+只输出 JSON：{"verdicts":[{"param":"参数名","winner":"left|right|tie"}],"summary":"..."}"""
 
 
 def _call_llm(models: dict[str, dict], left: dict, right: dict, rows: list[dict]) -> dict:
@@ -219,13 +220,13 @@ def _call_llm(models: dict[str, dict], left: dict, right: dict, rows: list[dict]
     base = (os.getenv("DEEPSEEK_BASE_URL") or "https://api.deepseek.com").rstrip("/")
     model = os.getenv("DEEPSEEK_MODEL") or "deepseek-chat"
     pending = [row["name"] for row in rows if row["winner"] is None]
-    labels = {"left": "主型号优", "right": "竞品优", "tie": "持平", "unknown": "数据缺失", None: "待判"}
+    labels = {"left": "主型号优", "right": "对比机型优", "tie": "持平", "unknown": "数据缺失", None: "待判"}
     table = "\n".join(
-        f"- {row['name']}：主型号={row['left'] or '无'}；竞品={row['right'] or '无'}；初步判定={labels.get(row['winner'], '待判')}"
+        f"- {row['name']}：主型号={row['left'] or '无'}；对比机型={row['right'] or '无'}；初步判定={labels.get(row['winner'], '待判')}"
         for row in rows
     )
     user = (
-        f"主型号：{left['name']}；竞品：{right['name']}\n"
+        f"主型号：{left['name']}；对比机型：{right['name']}\n"
         f"参数：\n{table}\n"
         f"需要你判断 winner 的参数：{ '、'.join(pending) if pending else '（无，只需写 summary）' }"
     )
