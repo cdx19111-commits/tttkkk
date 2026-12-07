@@ -13,13 +13,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import listing_api
 
 
-def test_check_category_accepts_phone_and_tablet():
+def test_check_category_accepts_open_categories():
     assert listing_api._check_category("phone") == "phone"
     assert listing_api._check_category("tablet") == "tablet"
+    assert listing_api._check_category("laptop") == "laptop"
     assert listing_api._check_category(" TABLET ") == "tablet"
 
 
-@pytest.mark.parametrize("category", ["laptop", "watch", "", "tablets"])
+@pytest.mark.parametrize("category", ["watch", "", "tablets", "desktop"])
 def test_check_category_rejects_unsupported(category):
     with pytest.raises(listing_api.ListingAPIError) as exc:
         listing_api._check_category(category)

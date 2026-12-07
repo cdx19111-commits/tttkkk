@@ -87,7 +87,7 @@ def test_gateway_forwards_post_body_verified_role_and_future_namespaces(monkeypa
 def test_integration_contract_is_separate_and_validation_is_json():
     client=TestClient(integration_app,headers={'x-gallery-role':'business'})
     schema=client.get('/openapi/v1/schema.json').json()
-    assert set(schema['paths'])=={'/openapi/v1/listing/models','/openapi/v1/listing/resolve','/openapi/v1/listing/precheck','/openapi/v1/listing/images/{image_id}/file'}
+    assert set(schema['paths'])=={'/openapi/v1/listing/models','/openapi/v1/listing/resolve','/openapi/v1/listing/precheck','/openapi/v1/listing/images/{image_id}/file','/openapi/v1/listing/compare-image'}
     bad=client.post('/openapi/v1/listing/resolve',json={})
     assert bad.status_code==400 and bad.json()['code']=='INVALID_ARGUMENT'
     assert bad.json()['request_id']

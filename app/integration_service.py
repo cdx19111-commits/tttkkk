@@ -4,11 +4,13 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from . import listing_api
+from . import listing_compare
 from .service_auth import GatewayRoleMiddleware
 
 app = FastAPI(title='图库业务对接 API', version='1.0.0', docs_url=None, redoc_url=None)
 app.add_middleware(GatewayRoleMiddleware)
 app.include_router(listing_api.router)
+app.include_router(listing_compare.router)
 
 @app.middleware('http')
 async def request_id(request: Request, call_next):

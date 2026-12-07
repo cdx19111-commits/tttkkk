@@ -22,11 +22,14 @@ router = APIRouter(prefix="/openapi/v1", tags=["Douyin listing API"])
 GAIA_POOL_PATH = Path(os.getenv("GAIA_MODEL_POOL_PATH", "/app/app/gaia_runtime/gaia_model_pool.json"))
 GAIA_TABLET_POOL_PATH = Path(os.getenv("GAIA_TABLET_POOL_PATH",
                                        "/app/gaia_runtime/gaia_model_pool_tablet.json"))
-# 已接入接口的品类。laptop / watch 尚未接入：laptop 仍在治理，watch 资产不足。
+GAIA_LAPTOP_POOL_PATH = Path(os.getenv("GAIA_LAPTOP_POOL_PATH",
+                                       "/app/gaia_runtime/gaia_model_pool_laptop.json"))
+# 已接入接口的品类。watch 暂未接入（资产不足 415 张）。
 # pool_labels 用来从品类池里筛出该品类的型号；dir_names 是飞书/抖音主图目录名。
 CATALOG_SPECS = {
     "phone": {"pool_labels": ("手机",), "dir_names": ("手机", "phone")},
     "tablet": {"pool_labels": ("平板电脑", "平板"), "dir_names": ("平板", "平板电脑")},
+    "laptop": {"pool_labels": ("笔记本", "笔记本电脑"), "dir_names": ("笔记本", "笔记本电脑")},
 }
 SUPPORTED_CATEGORIES = tuple(CATALOG_SPECS)
 # The requirement says 3 MB; use decimal MB so the implementation does not
@@ -141,14 +144,18 @@ def _model_aliases(model: dict) -> set[str]:
 
 
 def _pool_path(category: str) -> Path:
-    return GAIA_TABLET_POOL_PATH if category == "tablet" else GAIA_POOL_PATH
+    if category == "tablet":
+        return GAIA_TABLET_POOL_PATH
+    if category == "laptop":
+        return GAIA_LAPTOP_POOL_PATH
+    return GAIA_POOL_PATH
 
 
 def _check_category(category: str) -> str:
     value = str(category or "").strip().lower()
     if value not in SUPPORTED_CATEGORIES:
         raise ListingAPIError(400, "INVALID_ARGUMENT",
-                              "暂只支持 category=phone 或 tablet")
+                              "暂只支持 category=phone / tablet / laptop")
     return value
 
 
@@ -279,6 +286,19 @@ def _review_basis(row: dict) -> str:
     return "business_batch_confirmed_20261126"
 
 
+def _valid_size_pair(width, height) -> bool:
+    return isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0
+
+
+@lru_cache(maxsize=8192)
+def _file_meta(path_text: str, mtime_ns: int) -> tuple[int, int, int]:
+    """存量行可能缺宽高/字节数，按原文件补（只读元数据，不解码整图）。"""
+    from PIL import Image
+    with Image.open(path_text) as image:
+        width, height = image.size
+    return width, height, Path(path_text).stat().st_size
+
+
 def _evaluate_white(row: dict) -> dict:
     reasons: list[dict] = []
     status = "eligible"
@@ -286,8 +306,24 @@ def _evaluate_white(row: dict) -> dict:
     if fmt not in SUPPORTED_FORMATS:
         status = "ineligible"
         reasons.append({"code": "unsupported_format", "text": f"不支持 {row.get('format') or '未知'} 格式"})
+
+    path = _asset_path(str(row.get("local_path") or ""))
     width, height = row.get("width"), row.get("height")
-    if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
+    try:
+        size = int(row.get("size_bytes") or 0)
+    except (TypeError, ValueError):
+        size = 0
+    if path is not None and (not _valid_size_pair(width, height) or size <= 0):
+        try:
+            file_w, file_h, file_size = _file_meta(str(path), path.stat().st_mtime_ns)
+            if not _valid_size_pair(width, height):
+                width, height = file_w, file_h
+            if size <= 0:
+                size = file_size
+        except (OSError, ValueError):
+            pass
+
+    if not _valid_size_pair(width, height):
         status = "ineligible"
         reasons.append({"code": "invalid_dimensions", "text": "图片尺寸缺失或无效"})
     else:
@@ -297,10 +333,6 @@ def _evaluate_white(row: dict) -> dict:
         if min(width, height) < 600:
             status = "ineligible"
             reasons.append({"code": "too_small", "text": f"{width}×{height}，短边小于 600 像素"})
-    try:
-        size = int(row.get("size_bytes") or 0)
-    except (TypeError, ValueError):
-        size = 0
     if size <= 0:
         status = "ineligible"
         reasons.append({"code": "invalid_size", "text": "文件大小缺失或无效"})
@@ -308,7 +340,6 @@ def _evaluate_white(row: dict) -> dict:
         status = "ineligible"
         reasons.append({"code": "too_large", "text": "文件超过 3 MiB"})
 
-    path = _asset_path(str(row.get("local_path") or ""))
     sha = ""
     if path is None:
         if status == "eligible":
@@ -323,7 +354,8 @@ def _evaluate_white(row: dict) -> dict:
             reasons.append({"code": "hash_unavailable", "text": "无法校验图片 SHA-256"})
     return {"status": status, "reasons": reasons, "flags": _a_level_flags(),
             "review_basis": _review_basis(row),
-            "sha256": sha, "path": path, "format": fmt}
+            "sha256": sha, "path": path, "format": fmt,
+            "width": width, "height": height, "size_bytes": size}
 
 
 def _white_rows(category: str, model_id: str) -> list[dict]:
@@ -456,8 +488,8 @@ def _white_object(row: dict, request: Request, model: dict) -> dict:
             "file_token": str(row.get("file_token") or ""),
             "source_path": str(row.get("source_path") or ""), "name": name,
             "format": str(row.get("format") or "").upper().replace("JPG", "JPEG"),
-            "width": row.get("width"), "height": row.get("height"),
-            "size_bytes": int(row.get("size_bytes") or 0), "sha256": q["sha256"],
+            "width": q["width"], "height": q["height"],
+            "size_bytes": q["size_bytes"], "sha256": q["sha256"],
             "brand_id": str(model.get("brand_id") or ""),
             "brand_name": str(model.get("gaia_brand") or model.get("brand") or ""),
             "model_id": str(model.get("model_id") or ""),
@@ -732,7 +764,7 @@ def _download_row(image_id: str, request: Request) -> tuple[dict, Path, str, str
     # Resolve against both stores instead of depending on undocumented ID prefixes.
     with assets_api.db() as conn:
         white_row = conn.execute("""select * from image_assets where id=? and
-            coalesce(category,'phone') in ('phone','tablet') and coalesce(quality_level,'B')='A'
+            coalesce(category,'phone') in ('phone','tablet','laptop') and coalesce(quality_level,'B')='A'
             and coalesce(asset_kind,'white')='white'
             and coalesce(publish_state,'') <> 'restricted'""", (image_id,)).fetchone()
     if white_row:
