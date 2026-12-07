@@ -31,6 +31,27 @@ CATEGORY_POOL_FILES = {
     "laptop": "gaia_model_pool_laptop.json",
 }
 CATEGORY_LABELS = {"phone": "手机", "tablet": "平板电脑", "watch": "智能手表", "laptop": "笔记本"}
+
+# launch_year 数据修正表（model_id → 正确上市年份）。
+# 池里这几条的年份是错的，会让 2020 年以前的机型混进笔记本型号表。
+# 放代码里而不是改池文件：池是生成物，重新生成会把错值带回来。
+# 2026-12-07 用「型号名里的年份 vs launch_year」交叉比对全池 1,619 条，只有这 2 条是真错。
+LAUNCH_YEAR_FIXES = {
+    "3517": 2014,   # Apple-Macbook Air 2014款，池里错标 2022
+    "6733": 2018,   # 神舟 战神 Z7 2018，池里错标 2020
+}
+
+# 2026-12-07：非手机品类在前台型号表的展示口径。
+# 业务确认：笔记本只要 2020 年及以后、且有盖亚标准颜色的型号。
+# 改之前这里没有任何过滤，混进两类 badcase：
+#   1. 图库有图但型号不在盖亚池里的「兜底行」，渲染成「Gala 暂无标准颜色」——共 342 个；
+#   2. 池内 launch_year 标错的型号——如 3517「Apple-Macbook Air 2014款」被标成 2022。
+# allow_unlinked=False 表示「不在池里的型号不单独出行」。
+CATEGORY_DISPLAY_RULES = {
+    "laptop": {"min_year": 2020, "require_colors": True, "allow_unlinked": False},
+    "tablet": {"min_year": None, "require_colors": True, "allow_unlinked": True},
+    "watch": {"min_year": None, "require_colors": True, "allow_unlinked": True},
+}
 CATEGORY_PARAMS_FILES = {"tablet": "model_params_tablet.json", "laptop": "model_params_laptop.json"}
 _CATEGORY_PARAMS_CACHE: dict[str, dict] = {}
 
@@ -508,6 +529,10 @@ def _category_model_items(category: str) -> tuple[list[dict], str, int]:
             })
             bucket["images"].append(image)
 
+    rule = CATEGORY_DISPLAY_RULES.get(category, {})
+    min_year = rule.get("min_year")
+    require_colors = rule.get("require_colors", False)
+
     items: list[dict] = []
     seen: set[str] = set()
     for model in pool.get("models", []):
@@ -516,6 +541,12 @@ def _category_model_items(category: str) -> tuple[list[dict], str, int]:
             continue
         seen.add(mid)
         colors = _effective_colors(model, category)
+        if require_colors and not colors:
+            continue
+        if min_year:
+            year = LAUNCH_YEAR_FIXES.get(mid, model.get("launch_year"))
+            if isinstance(year, int) and year < min_year:
+                continue
         images = by_model.get(mid, {}).get("images", [])
         present = {_key(image["color"]) for image in images if image["color"]}
         items.append({
@@ -530,23 +561,26 @@ def _category_model_items(category: str) -> tuple[list[dict], str, int]:
             "model_params": [],
             "unlinked": False,
         })
-    # 图片有 model_id、但该型号不在当前池里的兜底行，避免图片凭空消失。
-    for mid, bucket in by_model.items():
-        if mid in seen:
-            continue
-        items.append({
-            "model_id": mid, "model": bucket["model"], "brand": bucket["brand"],
-            "category": category, "category_label": CATEGORY_LABELS[category],
-            "colors": [], "images": bucket["images"], "missing_colors": [],
-            "model_params": [], "unlinked": False,
-        })
-    for name, bucket in by_dir.items():
-        items.append({
-            "model_id": "", "model": name, "brand": bucket["brand"],
-            "category": category, "category_label": CATEGORY_LABELS[category],
-            "colors": [], "images": bucket["images"], "missing_colors": [],
-            "model_params": [], "unlinked": True, "option_id": f"dir:{name}",
-        })
+    # 兜底行：图库里有图、但型号不在盖亚池里。
+    # 笔记本按业务口径不出这种行（allow_unlinked=False）——不在池里就等于没有盖亚标准颜色，
+    # 显示成「Gala 暂无标准颜色」只会制造 badcase。
+    if rule.get("allow_unlinked", True):
+        for mid, bucket in by_model.items():
+            if mid in seen:
+                continue
+            items.append({
+                "model_id": mid, "model": bucket["model"], "brand": bucket["brand"],
+                "category": category, "category_label": CATEGORY_LABELS[category],
+                "colors": [], "images": bucket["images"], "missing_colors": [],
+                "model_params": [], "unlinked": False,
+            })
+        for name, bucket in by_dir.items():
+            items.append({
+                "model_id": "", "model": name, "brand": bucket["brand"],
+                "category": category, "category_label": CATEGORY_LABELS[category],
+                "colors": [], "images": bucket["images"], "missing_colors": [],
+                "model_params": [], "unlinked": True, "option_id": f"dir:{name}",
+            })
     items.sort(key=lambda item: (_key(item["brand"]), _key(item["model"]), item["model_id"]))
     return items, str(pool.get("generated_at") or ""), len(rows)
 
