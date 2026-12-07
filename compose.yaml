@@ -121,10 +121,14 @@ services:
       - ASSET_ROOT=/data/v03
       - THUMB_DIR=/tmp/gallery-thumbs
       - GAIA_MODEL_POOL_PATH=/app/gaia_runtime/gaia_model_pool.json
+      - GAIA_TABLET_POOL_PATH=/app/gaia_runtime/gaia_model_pool_tablet.json
+      - GAIA_LAPTOP_POOL_PATH=/app/gaia_runtime/gaia_model_pool_laptop.json
+      - LISTING_FONT_PATH=/data/fonts/NotoSansCJK-Regular.ttc
     volumes:
       - ./data/model_params/current/model_params.json:/app/app/static/model_params.json:ro
       - ./v03data:/data/v03:ro
       - ./app/gaia_runtime:/app/gaia_runtime:ro
+      - ./data/fonts:/data/fonts:ro
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m
     networks:
