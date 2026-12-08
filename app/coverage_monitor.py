@@ -13,11 +13,13 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 from fastapi.responses import StreamingResponse
 
 from .coverage_engine import _norm, asset_pools_summary, calculate, white_pool_rows
-from .model_parameters import model_params_for
+from .model_parameters import model_param_fields, model_params_for
+from . import model_tags
 from .storage_contract import read_gaia_pool, read_phone_rows
 
 router = APIRouter(prefix="/api/v1", tags=["coverage-monitor"])
@@ -31,6 +33,27 @@ CATEGORY_POOL_FILES = {
     "laptop": "gaia_model_pool_laptop.json",
 }
 CATEGORY_LABELS = {"phone": "手机", "tablet": "平板电脑", "watch": "智能手表", "laptop": "笔记本"}
+
+# launch_year 数据修正表（model_id → 正确上市年份）。
+# 池里这几条的年份是错的，会让 2020 年以前的机型混进笔记本型号表。
+# 放代码里而不是改池文件：池是生成物，重新生成会把错值带回来。
+# 2026-12-07 用「型号名里的年份 vs launch_year」交叉比对全池 1,619 条，只有这 2 条是真错。
+LAUNCH_YEAR_FIXES = {
+    "3517": 2014,   # Apple-Macbook Air 2014款，池里错标 2022
+    "6733": 2018,   # 神舟 战神 Z7 2018，池里错标 2020
+}
+
+# 2026-12-07：非手机品类在前台型号表的展示口径。
+# 业务确认：笔记本只要 2020 年及以后、且有盖亚标准颜色的型号。
+# 改之前这里没有任何过滤，混进两类 badcase：
+#   1. 图库有图但型号不在盖亚池里的「兜底行」，渲染成「Gala 暂无标准颜色」——共 342 个；
+#   2. 池内 launch_year 标错的型号——如 3517「Apple-Macbook Air 2014款」被标成 2022。
+# allow_unlinked=False 表示「不在池里的型号不单独出行」。
+CATEGORY_DISPLAY_RULES = {
+    "laptop": {"min_year": 2020, "require_colors": True, "allow_unlinked": False},
+    "tablet": {"min_year": None, "require_colors": True, "allow_unlinked": True},
+    "watch": {"min_year": None, "require_colors": True, "allow_unlinked": True},
+}
 CATEGORY_PARAMS_FILES = {"tablet": "model_params_tablet.json", "laptop": "model_params_laptop.json"}
 _CATEGORY_PARAMS_CACHE: dict[str, dict] = {}
 
@@ -90,7 +113,7 @@ def _safe_part(value: object) -> str:
     return text or "未命名"
 
 
-def _download_entries(q: str = "", brand: str = "", model_id: str = "", color: str = ""):
+def _download_entries(q: str = "", brand: str = "", model_id: str = "", color: str = "", allowed_models=None):
     pool = _pool()
     gallery, _excluded = white_pool_rows(_phone_rows())
     by_model: dict[str, list[dict]] = {}
@@ -102,6 +125,9 @@ def _download_entries(q: str = "", brand: str = "", model_id: str = "", color: s
     models = [m for m in models if (not brand or m.get("brand") == brand)
               and (not model_id or str(m.get("model_id")) == model_id)
               and (not color or color in m.get("colors", []))]
+
+    if allowed_models is not None:
+        models = [model for model in models if str(model["model_id"]) in allowed_models]
 
     root = ASSET_ROOT.resolve()
     entries: list[dict] = []
@@ -213,9 +239,16 @@ def _zip_response(entries: list[dict], total_bytes: int) -> StreamingResponse:
 
 @router.get("/coverage-module/model-asset-download")
 def model_asset_download(q: str = "", brand: str = "", model_id: str = "", color: str = "",
-                         count: bool = False):
+                         count: bool = False, tag_filter: str = ""):
     """Export the current A-pool filter as a ZIP of original images plus manifest.csv."""
-    pool, entries, _excluded = _download_entries(q, brand, model_id, color)
+    allowed_models = None
+    if tag_filter:
+        rules = model_tags.list_rules("phone")
+        filters = _tag_filters(tag_filter, rules)
+        result = _phone_model_table(q=q, brand=brand, model_id=model_id, color=color,
+                                    options=False, offset=0, limit=None, rules=rules, filters=filters)
+        allowed_models = {item["model_id"] for item in result["items"]}
+    pool, entries, _excluded = _download_entries(q, brand, model_id, color, allowed_models)
     total_bytes = sum(entry["size"] for entry in entries)
     if count:
         return {
@@ -315,10 +348,65 @@ def asset_pools():
     return data
 
 
+class TagClause(BaseModel):
+    field: str = Field(max_length=200)
+    condition: str = Field(min_length=1, max_length=200)
+    join: str
+
+
+class TagRule(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    clauses: list[TagClause] = Field(min_length=1, max_length=12)
+
+
+def _tag_fields(category):
+    if category not in CATEGORY_LABELS:
+        raise HTTPException(422, "不支持的品类")
+    parameters = model_param_fields() if category == "phone" else _category_params(category)["fields"]
+    return {**model_tags.BASE_FIELDS, **{f"param:{field}": field for field in parameters}}
+
+
+@router.get("/coverage-module/model-tags")
+def model_tag_fields(category: str):
+    return {"fields": _tag_fields(category)}
+
+
+@router.post("/coverage-module/model-tags", status_code=201)
+def create_model_tag(category: str, rule: TagRule, request: Request):
+    if request.state.role != "review":
+        raise HTTPException(403, "需要复核权限")
+    fields = _tag_fields(category)
+    name = rule.name.strip()
+    if not name:
+        raise HTTPException(422, "请填写标签名称")
+    clauses = []
+    for index, clause in enumerate(rule.clauses):
+        joins = {"and", "or", "and_not"} if index else {"first"}
+        if clause.field not in fields or clause.join not in joins:
+            raise HTTPException(422, f"第 {index + 1} 条条件的字段或逻辑无效")
+        try:
+            model_tags.parse_condition(clause.condition)
+        except ValueError as exc:
+            raise HTTPException(422, f"第 {index + 1} 条条件：{exc}") from exc
+        clauses.append({"field": clause.field, "condition": clause.condition.strip(), "join": clause.join})
+    return {"id": model_tags.save_rule(category, name, clauses)}
+
+
+def _tag_filters(tag_filter, rules):
+    allowed = {str(rule["id"]) for rule in rules}
+    filters = {}
+    for selection in tag_filter.split(",") if tag_filter else ():
+        key, _, value = selection.partition(":")
+        if key not in allowed or value not in {"yes", "no"}:
+            raise HTTPException(422, "标签筛选无效")
+        filters[key] = value == "yes"
+    return filters
+
+
 @router.get("/coverage-module/model-asset-table")
 def model_asset_table(q: str = "", brand: str = "", model_id: str = "", color: str = "", options: bool = False,
                       category: str = "phone", offset: int = Query(0, ge=0),
-                      limit: int = Query(25, ge=1, le=100)):
+                      limit: int = Query(25, ge=1, le=100), tag_filter: str = ""):
     """One row per model: 型号在前，其余字段（含图片）都是该型号的参数。
 
     phone 继续使用既有 A 级白底覆盖口径；tablet / watch / laptop 读取各自
@@ -326,15 +414,18 @@ def model_asset_table(q: str = "", brand: str = "", model_id: str = "", color: s
     """
     if category not in CATEGORY_LABELS:
         raise HTTPException(422, f"不支持的品类：{category}")
-    if category == "phone":
-        return _phone_model_table(q=q, brand=brand, model_id=model_id, color=color,
-                                  options=options, offset=offset, limit=limit)
-    return _other_model_table(category=category, q=q, brand=brand, model_id=model_id,
-                              color=color, options=options, offset=offset, limit=limit)
+    rules = [] if options else model_tags.list_rules(category)
+    filters = _tag_filters(tag_filter, rules)
+    kwargs = dict(q=q, brand=brand, model_id=model_id, color=color, options=options,
+                  offset=offset, limit=limit, rules=rules, filters=filters)
+    result = _phone_model_table(**kwargs) if category == "phone" else _other_model_table(category=category, **kwargs)
+    if not options:
+        result["tag_rules"] = rules
+    return result
 
 
 def _phone_model_table(*, q: str, brand: str, model_id: str, color: str, options: bool,
-                       offset: int, limit: int) -> dict:
+                       offset: int, limit: int, rules=(), filters=None) -> dict:
     """手机：沿用已上线的 A 级白底图 + 型号参数口径。"""
     pool = _pool()
     gallery, excluded = white_pool_rows(_phone_rows())
@@ -349,7 +440,7 @@ def _phone_model_table(*, q: str, brand: str, model_id: str, color: str, options
     models = [m for m in models if (not brand or m.get("brand") == brand) and (not model_id or str(m["model_id"]) == model_id) and (not color or color in m.get("colors", []))]
     visible_images = sum(len(by_model.get(str(m["model_id"]), [])) for m in models)
     items = []
-    for model in models[offset:offset + limit]:
+    for model in models if filters else models[offset:offset + limit]:
         mid = str(model["model_id"])
         colors = list(dict.fromkeys(str(c).strip() for c in model.get("colors", []) if str(c).strip()))
         images = [{"id": row["id"], "color": row.get("standard_color", ""),
@@ -359,7 +450,14 @@ def _phone_model_table(*, q: str, brand: str, model_id: str, color: str, options
         items.append({**model, "model_id": mid, "colors": colors, "images": images,
                       "missing_colors": [color for color in colors if _key(color) not in present],
                       "model_params": model_params_for(mid)})
-    return {"total": len(models), "items": items, "gaia_snapshot_at": pool.get("generated_at"),
+    total = len(models)
+    if rules:
+        items = list(model_tags.evaluate_rows(items, rules, filters or {}))
+    if filters:
+        total = len(items)
+        visible_images = sum(len(item["images"]) for item in items)
+        items = items[offset:None if limit is None else offset + limit]
+    return {"total": total, "items": items, "gaia_snapshot_at": pool.get("generated_at"),
             "gallery_mode": "live_read_only", "excluded": excluded, "category": "phone",
             "image_total": visible_images, "category_image_total": len(gallery),
             "model_params_available": True}
@@ -508,6 +606,10 @@ def _category_model_items(category: str) -> tuple[list[dict], str, int]:
             })
             bucket["images"].append(image)
 
+    rule = CATEGORY_DISPLAY_RULES.get(category, {})
+    min_year = rule.get("min_year")
+    require_colors = rule.get("require_colors", False)
+
     items: list[dict] = []
     seen: set[str] = set()
     for model in pool.get("models", []):
@@ -516,6 +618,12 @@ def _category_model_items(category: str) -> tuple[list[dict], str, int]:
             continue
         seen.add(mid)
         colors = _effective_colors(model, category)
+        if require_colors and not colors:
+            continue
+        if min_year:
+            year = LAUNCH_YEAR_FIXES.get(mid, model.get("launch_year"))
+            if isinstance(year, int) and year < min_year:
+                continue
         images = by_model.get(mid, {}).get("images", [])
         present = {_key(image["color"]) for image in images if image["color"]}
         items.append({
@@ -530,29 +638,32 @@ def _category_model_items(category: str) -> tuple[list[dict], str, int]:
             "model_params": [],
             "unlinked": False,
         })
-    # 图片有 model_id、但该型号不在当前池里的兜底行，避免图片凭空消失。
-    for mid, bucket in by_model.items():
-        if mid in seen:
-            continue
-        items.append({
-            "model_id": mid, "model": bucket["model"], "brand": bucket["brand"],
-            "category": category, "category_label": CATEGORY_LABELS[category],
-            "colors": [], "images": bucket["images"], "missing_colors": [],
-            "model_params": [], "unlinked": False,
-        })
-    for name, bucket in by_dir.items():
-        items.append({
-            "model_id": "", "model": name, "brand": bucket["brand"],
-            "category": category, "category_label": CATEGORY_LABELS[category],
-            "colors": [], "images": bucket["images"], "missing_colors": [],
-            "model_params": [], "unlinked": True, "option_id": f"dir:{name}",
-        })
+    # 兜底行：图库里有图、但型号不在盖亚池里。
+    # 笔记本按业务口径不出这种行（allow_unlinked=False）——不在池里就等于没有盖亚标准颜色，
+    # 显示成「Gala 暂无标准颜色」只会制造 badcase。
+    if rule.get("allow_unlinked", True):
+        for mid, bucket in by_model.items():
+            if mid in seen:
+                continue
+            items.append({
+                "model_id": mid, "model": bucket["model"], "brand": bucket["brand"],
+                "category": category, "category_label": CATEGORY_LABELS[category],
+                "colors": [], "images": bucket["images"], "missing_colors": [],
+                "model_params": [], "unlinked": False,
+            })
+        for name, bucket in by_dir.items():
+            items.append({
+                "model_id": "", "model": name, "brand": bucket["brand"],
+                "category": category, "category_label": CATEGORY_LABELS[category],
+                "colors": [], "images": bucket["images"], "missing_colors": [],
+                "model_params": [], "unlinked": True, "option_id": f"dir:{name}",
+            })
     items.sort(key=lambda item: (_key(item["brand"]), _key(item["model"]), item["model_id"]))
     return items, str(pool.get("generated_at") or ""), len(rows)
 
 
 def _other_model_table(*, category: str, q: str, brand: str, model_id: str, color: str,
-                       options: bool, offset: int, limit: int) -> dict:
+                       options: bool, offset: int, limit: int, rules=(), filters=None) -> dict:
     items, snapshot_at, image_total = _category_model_items(category)
     if options:
         return {"options": [{"model_id": item.get("option_id") or item["model_id"],
@@ -590,7 +701,12 @@ def _other_model_table(*, category: str, q: str, brand: str, model_id: str, colo
             if not any(needle in _key(field) for field in fields if field):
                 continue
         filtered.append(item)
-    return {"total": len(filtered), "items": filtered[offset:offset + limit],
+    if filters:
+        filtered = list(model_tags.evaluate_rows(filtered, rules, filters))
+    page = filtered[offset:offset + limit]
+    if rules and not filters:
+        page = list(model_tags.evaluate_rows(page, rules, {}))
+    return {"total": len(filtered), "items": page,
             "gaia_snapshot_at": snapshot_at, "gallery_mode": "live_read_only",
             "category": category, "category_label": CATEGORY_LABELS[category],
             "image_total": sum(len(item["images"]) for item in filtered),

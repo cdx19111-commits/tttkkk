@@ -928,27 +928,70 @@ def facets(shop_id: str = SHOP_ID):
 
 
 @app.get("/api/v1/main-images/available-models")
-def available_models(shop_id: str = SHOP_ID, q: str = "", limit: int = Query(200, ge=1, le=1000)):
-    auto_keys = {t.key for t in load_shop_targets(shop_id, REAL_DB)}
+def available_models(shop_id: str = SHOP_ID, category: str = "", q: str = "",
+                     limit: int = Query(200, ge=1, le=1000)):
+    """Models with A-level white coverage and shop-template/main status."""
+    targets_for_shop = targets(shop_id)
     with db() as conn:
-        manual_keys = {row["model_key"] for row in conn.execute(
-            "select model_key from manual_targets where shop_id=?", (shop_id,))}
-    used = auto_keys | manual_keys
+        template_rows = conn.execute("""select category,active from main_templates
+            where scope='shop' and shop_id=?""", (shop_id,)).fetchall()
+        generated_rows = conn.execute("""select model_key,status,output_path
+            from generated_mains where shop_id=?""", (shop_id,)).fetchall()
+    template_any = {row["category"] for row in template_rows}
+    template_active = {row["category"] for row in template_rows if int(row["active"] or 0)}
+    generated = {row["model_key"]: row for row in generated_rows}
     needle = q.strip().casefold()
     items = []
-    for (group, key), sources in load_all_sources(REAL_DB).items():
-        if key in used or not sources:
+    for target in targets_for_shop:
+        if category and target.category != category:
             continue
-        source = sources[0]
-        haystack = f"{source.model_name} {source.brand} {key}".casefold()
+        sources = list(target.sources or [])
+        a_sources = [source for source in sources
+                     if getattr(source, "quality", "A") == "A"]
+        colors = sorted({str(source.color).strip() for source in a_sources
+                         if str(source.color or "").strip()})
+        color_matched = len(colors)
+        template_key = target.template_key
+        has_template = template_key in template_any
+        active_template = template_key in template_active
+        row = generated.get(target.key)
+        has_row = bool(row and row["status"] in ("ok", "stale"))
+        file_exists = bool(row and row["output_path"]
+                           and (SERVICE_V03 / row["output_path"]).is_file())
+        generated_found = has_row and file_exists
+        if not a_sources:
+            blocked = "no_a_level_white"
+        elif not has_template:
+            blocked = "no_shop_template"
+        elif not active_template:
+            blocked = "template_inactive"
+        elif not has_row:
+            blocked = "no_generated_main"
+        elif not file_exists:
+            blocked = "generated_file_missing"
+        elif row["status"] == "stale":
+            blocked = "generated_main_stale"
+        else:
+            blocked = ""
+        haystack = f"{target.model_name} {display_model_name(target)} {target.key} {target.brand_label} {' '.join(colors)}".casefold()
         if needle and needle not in haystack:
             continue
-        items.append({"model_key": target_key(group, key), "model_name": source.model_name,
-                      "brand": source.brand, "category": source.category,
-                      "colors": [x.color for x in sources]})
-        if len(items) >= limit:
-            break
-    return {"items": items, "total": len(items)}
+        items.append({
+            "model_key": target.key,
+            "model_name": target.model_name,
+            "brand": target.brand_label,
+            "category": target.category,
+            "colors": colors,
+            "template_found": has_template,
+            "template_active": active_template,
+            "a_level_white_count": len(a_sources),
+            "generated_main_found": generated_found,
+            "color_count": len(colors),
+            "color_matched_count": color_matched,
+            "blocked_reason": blocked,
+        })
+    items.sort(key=lambda item: (item["category"], item["brand"], item["model_name"]))
+    return {"total": len(items), "items": items[:limit]}
 
 
 @app.get("/api/v1/main-images/mappings")
