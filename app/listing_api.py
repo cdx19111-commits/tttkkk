@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import storage_contract as assets_api
 from . import brands
+from . import model_parameters
 
 router = APIRouter(prefix="/openapi/v1", tags=["Douyin listing API"])
 GAIA_POOL_PATH = Path(os.getenv("GAIA_MODEL_POOL_PATH", "/app/app/gaia_runtime/gaia_model_pool.json"))
@@ -64,6 +65,7 @@ class Need(_StrictModel):
 class Options(_StrictModel):
     include_unpublished: bool = False
     allow_main_substitute: bool = True
+    include_params: bool = False
 
 
 class ResolveRequest(_StrictModel):
@@ -644,7 +646,7 @@ def _resolve(request_data: ResolveRequest, request: Request) -> dict:
                              "reason_code": q["reasons"][0]["code"] if q["reasons"] else "unknown",
                              "reason_text": q["reasons"][0]["text"] if q["reasons"] else "无法判定"})
     output_model = _model_output(model, category)
-    return {"request_id": request_id, "matched": True,
+    payload = {"request_id": request_id, "matched": True,
             "match": {"level": level, **output_model},
             "main": main, "main_candidates": main_candidates,
             "whites": [_white_object(r, request, model) for r in selected],
@@ -666,6 +668,14 @@ def _resolve(request_data: ResolveRequest, request: Request) -> dict:
                                "color_total": len(request_data.colors),
                                "color_matched": len(request_data.colors) - len(missing_colors)},
             "gallery_version": category + "-A-v1"}
+    if request_data.options.include_params:
+        params = model_parameters.category_params_for(category, model_id)
+        payload["params"] = params or {"model_id": model_id,
+                                       "model_name": str(model.get("model") or ""),
+                                       "brand_name": str(model.get("gaia_brand") or model.get("brand") or ""),
+                                       "params": [], "param_count": 0}
+        payload["params_available"] = params is not None
+    return payload
 
 
 @router.get("/listing/models")
@@ -706,6 +716,30 @@ def listing_models(request: Request, category: str = "phone", brand: str = "",
     return {"request_id": getattr(request.state, "request_id", ""),
             "total": len(candidates), "limit": limit, "offset": offset,
             "items": items}
+
+
+@router.get("/listing/params")
+def listing_params(request: Request, category: str = "phone", model_id: str = "",
+                   brand: str = "", model: str = ""):
+    """三品类型号详细参数：按 Gaia model_id 或品牌+型号查。"""
+    category = _check_category(category)
+    resolved, level, candidates = _resolve_model(model_id, brand, model, category)
+    if resolved is None:
+        if level == "ambiguous":
+            raise ListingAPIError(409, "MODEL_AMBIGUOUS",
+                                  "型号在 Gaia 型号库中存在多个精确候选",
+                                  {"candidates": candidates})
+        raise ListingAPIError(404, "MODEL_NOT_FOUND", "型号不存在或无法唯一匹配")
+    mid = str(resolved.get("model_id") or "")
+    data = model_parameters.category_params_for(category, mid)
+    return {"request_id": getattr(request.state, "request_id", ""),
+            "category": category,
+            "model_id": mid,
+            "model_name": str(resolved.get("model") or ""),
+            "brand_name": str(resolved.get("gaia_brand") or resolved.get("brand") or ""),
+            "params_available": data is not None,
+            "param_count": (data or {}).get("param_count", 0),
+            "params": (data or {}).get("params", [])}
 
 
 @router.post("/listing/resolve")
