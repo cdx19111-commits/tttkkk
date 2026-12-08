@@ -1,0 +1,9 @@
+{
+  "id": "param-compare",
+  "version": "2.7.0",
+  "title": "型号参数对比",
+  "subtitle": "主型号 VS 对比机型，一键出对比图和结论",
+  "nav_label": "参数对比",
+  "icon": "▤",
+  "order": 30
+}
