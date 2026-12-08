@@ -1,0 +1,9 @@
+.gallery-agent-frame {
+  display: block;
+  width: 100%;
+  height: calc(100dvh - 180px);
+  min-height: 420px;
+  background: #f7f9fd;
+  border: 1px solid #dce4f1;
+  border-radius: 14px;
+}

@@ -1,0 +1,9 @@
+{
+  "id": "gallery-agent",
+  "version": "1.0.0",
+  "title": "图库 Agent",
+  "subtitle": "查机型参数、找白底图、批量查询和生成对比图",
+  "nav_label": "图库 Agent",
+  "icon": "✦",
+  "order": 31
+}
