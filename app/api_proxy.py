@@ -14,6 +14,7 @@ INTEGRATION_SERVICE = "http://integration-api:8000"
 MAIN_IMAGE_SERVICE = "http://main-image-api:8000"
 # Explicit contracts only: the gateway never forwards arbitrary paths or methods.
 CONTRACTS = {
+    COVERAGE_SERVICE: {"/api/v1/coverage-module/model-tags": {"GET", "HEAD", "POST"}},
     GOVERNANCE_SERVICE: {
         "/api/v1/business-review/{rest:path}": {"GET", "HEAD", "POST"},
         "/api/v1/pool-management/{rest:path}": {"GET", "HEAD", "POST"},
@@ -111,6 +112,6 @@ for service, paths in CONTRACTS.items():
 
 # Stable namespaces for future additions without redeploying the gateway.
 CONTRACTS[WHITE_SERVICE] = {"/api/v1/white-gallery/{rest:path}": {"GET", "HEAD"}}
-CONTRACTS[COVERAGE_SERVICE] = {"/api/v1/coverage-module/{rest:path}": {"GET", "HEAD"}}
+CONTRACTS[COVERAGE_SERVICE]["/api/v1/coverage-module/{rest:path}"] = {"GET", "HEAD"}
 _register(("/api/v1/white-gallery/{rest:path}",), WHITE_SERVICE)
 _register(("/api/v1/coverage-module/{rest:path}",), COVERAGE_SERVICE)
