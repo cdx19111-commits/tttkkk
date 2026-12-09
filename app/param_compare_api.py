@@ -10,16 +10,19 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
 import re
 from datetime import datetime
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 import httpx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
 
 router = APIRouter()
@@ -367,3 +370,62 @@ def param_compare_summary(payload: CompareRequest):
     if llm:
         _cache_write(cache_key, result)
     return result
+
+# Finite visual themes share a disk cache across requests. Parameter values and
+# product photos stay in Gallery and never enter the image-generation request.
+SOCIAL_THEMES = (
+    "electric cobalt and warm marigold, torn paper and offset print grain",
+    "violet and vivid lime, iridescent foil and translucent acrylic",
+    "indigo and coral orange, luminous concentric waves and tactile halftone",
+    "deep teal and bright apricot, folded paper and luminous glass",
+)
+SOCIAL_ART_DIR = Path("/app/runtime/seedream-social")
+SOCIAL_ART_LOCK = Lock()
+SOCIAL_ART_RETRY_AFTER: dict[int, float] = {}
+
+
+@router.get("/api/v1/param-compare/social-art/{theme}", include_in_schema=False)
+def social_art(theme: int):
+    if not 0 <= theme < len(SOCIAL_THEMES):
+        raise HTTPException(404, "未知封面主题")
+    with SOCIAL_ART_LOCK:
+        art = SOCIAL_ART_DIR / f"seedream55-v1-{theme}.png"
+        if not art.exists():
+            if monotonic() < SOCIAL_ART_RETRY_AFTER.get(theme, 0):
+                raise HTTPException(503, "AI 封面底图暂不可用")
+            try:
+                key = (os.getenv("GALLERY_SEEDREAM_API_KEY") or
+                       (SOCIAL_ART_DIR / "ark.key").read_text(encoding="utf-8")).strip()
+                if not key:
+                    raise ValueError("empty key")
+                with httpx.Client(timeout=httpx.Timeout(75.0, connect=8.0), trust_env=False) as client:
+                    response = client.post(
+                        "https://ark.cn-beijing.volces.com/api/v3/images/generations",
+                        headers={"Authorization": f"Bearer {key}"},
+                        json={
+                            "model": "doubao-seedream-5-5-261028",
+                            "size": "1728x2304",
+                            "response_format": "b64_json",
+                            "watermark": False,
+                            "prompt": (
+                                "Create portrait 3:4 art for a premium consumer-tech comparison campaign. "
+                                "Background artwork only, absolutely no letters, words, devices, people or logos. "
+                                f"Art direction: {SOCIAL_THEMES[theme]}. "
+                                "Bold editorial asymmetry and rich physical texture. Distinct left and right "
+                                "color fields with an energetic diagonal intersection. Refined maximum contrast, "
+                                "keep spacious centers for real product cutouts and a bright quiet upper area."
+                            ),
+                        },
+                    )
+                    response.raise_for_status()
+                    image = base64.b64decode(response.json()["data"][0]["b64_json"], validate=True)
+                if not image.startswith(b"\x89PNG\r\n\x1a\n") or len(image) > 12 * 1024 * 1024:
+                    raise ValueError("invalid generated image")
+                SOCIAL_ART_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+                temp = art.with_suffix(".tmp")
+                temp.write_bytes(image)
+                temp.replace(art)
+            except (OSError, httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
+                SOCIAL_ART_RETRY_AFTER[theme] = monotonic() + 60
+                raise HTTPException(503, "AI 封面底图暂不可用") from None
+        return Response(art.read_bytes(), media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
