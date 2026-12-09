@@ -1,0 +1,121 @@
+<div class="vc-app">
+  <div class="vc-head">
+    <div class="vc-head-text">
+      <div class="vc-eyebrow">AI 视频工作流 · n8n × FFmpeg</div>
+      <h2 class="vc-title">视频创作中心 <span class="vc-version">V0.1</span></h2>
+      <p class="vc-sub">选两款手机，从图库真实参数与 A 级白底图生成 40~50 秒竖屏对比视频。参数缺失不补，结论只基于图库字段。</p>
+    </div>
+    <div class="vc-head-actions">
+      <span class="vc-health" id="vcHealth"><i></i>检查服务中…</span>
+      <button type="button" class="vc-btn vc-btn-ghost" id="vcRefresh">刷新任务</button>
+    </div>
+  </div>
+
+  <section class="vc-panel vc-new" aria-labelledby="vcNewTitle">
+    <div class="vc-section-head">
+      <div><h3 id="vcNewTitle">新建视频</h3><p>商品参数、白底图均来自现有图库；不调用大模型补参数。</p></div>
+      <span class="vc-tag">1080 × 1920 · 竖屏</span>
+    </div>
+
+    <div class="vc-slots">
+      <div class="vc-slot" data-slot="a">
+        <div class="vc-slot-head"><span class="vc-letter a">A</span><b>机型 A</b><button type="button" class="vc-link" data-vc-clear="a" hidden>重选</button></div>
+        <div class="vc-selected" id="vcSelectedA" hidden></div>
+        <div class="vc-search" id="vcSearchBoxA">
+          <input type="search" id="vcSearchA" placeholder="搜索型号，如：小米 17" autocomplete="off" aria-label="搜索机型 A">
+          <div class="vc-results" id="vcResultsA" hidden></div>
+        </div>
+        <p class="vc-slot-hint" id="vcHintA">从图库 A 级白底图型号中选一款</p>
+      </div>
+
+      <div class="vc-vs" aria-hidden="true">VS</div>
+
+      <div class="vc-slot" data-slot="b">
+        <div class="vc-slot-head"><span class="vc-letter b">B</span><b>机型 B</b><button type="button" class="vc-link" data-vc-clear="b" hidden>重选</button></div>
+        <div class="vc-selected" id="vcSelectedB" hidden></div>
+        <div class="vc-search" id="vcSearchBoxB">
+          <input type="search" id="vcSearchB" placeholder="搜索型号，如：vivo X300" autocomplete="off" aria-label="搜索机型 B">
+          <div class="vc-results" id="vcResultsB" hidden></div>
+        </div>
+        <p class="vc-slot-hint" id="vcHintB">再选一款不同型号</p>
+      </div>
+    </div>
+
+    <div class="vc-quick">
+      <span>快速填入</span>
+      <button type="button" data-vc-quick="小米 17">小米 17</button>
+      <button type="button" data-vc-quick="小米 17 Pro">小米 17 Pro</button>
+      <button type="button" data-vc-quick="vivo X300">vivo X300</button>
+      <button type="button" data-vc-quick="vivo X300 Pro">vivo X300 Pro</button>
+      <button type="button" data-vc-quick="OPPO Find X9">OPPO Find X9</button>
+    </div>
+
+    <div class="vc-meta-row">
+      <div><span>视频模板</span><b>参数对比导购 · 四图版</b></div>
+      <div><span>讲解稿</span><b>DeepSeek · 事实校验后使用</b></div>
+      <div><span>配音/字幕</span><b>中文 TTS · 按配音时间同步</b></div>
+    </div>
+
+    <div class="vc-submit-row">
+      <div>
+        <button type="button" class="vc-btn vc-btn-primary" id="vcGenerate" disabled>生成对比视频</button>
+        <p class="vc-hint" id="vcGenerateHint">先选出两款不同型号。</p>
+      </div>
+      <p class="vc-audit-note">生成后请人工审核再对外使用；价格、手感、发热等未提供信息不会出现在视频里。</p>
+    </div>
+  </section>
+
+  <section class="vc-panel vc-progress" id="vcProgress" hidden aria-live="polite">
+    <div class="vc-progress-head">
+      <div><h3 id="vcProgressTitle">任务进行中</h3><p class="vc-hint" id="vcProgressMsg"></p></div>
+      <strong id="vcProgressPct">0%</strong>
+    </div>
+    <div class="vc-bar"><i id="vcProgressBar" style="width:0%"></i></div>
+    <ol class="vc-steps" id="vcSteps">
+      <li data-stage="prepare"><i></i><span>读取图库素材</span></li>
+      <li data-stage="script"><i></i><span>生成讲解稿</span></li>
+      <li data-stage="tts"><i></i><span>配音 + 字幕</span></li>
+      <li data-stage="posters"><i></i><span>生成四张图</span></li>
+      <li data-stage="render"><i></i><span>FFmpeg 合成</span></li>
+    </ol>
+    <div class="vc-error" id="vcError" hidden></div>
+  </section>
+
+  <section class="vc-panel vc-result" id="vcResult" hidden>
+    <div class="vc-result-head">
+      <div>
+        <span class="vc-tag vc-tag-ok" id="vcResultBadge">已完成</span>
+        <h3 id="vcResultTitle">生成结果</h3>
+        <p class="vc-hint" id="vcResultMeta"></p>
+      </div>
+      <div class="vc-result-actions">
+        <a class="vc-btn vc-btn-primary" id="vcDownload" href="#" download>下载 MP4</a>
+        <button type="button" class="vc-btn vc-btn-ghost" id="vcRegenerate">重新生成</button>
+      </div>
+    </div>
+    <div class="vc-result-body">
+      <div class="vc-player-wrap">
+        <video id="vcVideo" controls playsinline preload="metadata"></video>
+        <p class="vc-hint">竖屏 1080×1920；可直接下载 MP4 送审。</p>
+      </div>
+      <div class="vc-result-side">
+        <h4>四张业务图片</h4>
+        <div class="vc-posters" id="vcPosters"></div>
+        <div class="vc-audit" id="vcAudit"></div>
+      </div>
+    </div>
+    <div class="vc-script">
+      <button type="button" class="vc-collapse" id="vcScriptToggle" aria-expanded="false">讲解稿与字幕 <span>展开</span></button>
+      <div id="vcScriptBody" class="vc-script-body" hidden></div>
+    </div>
+  </section>
+
+  <section class="vc-panel vc-history" aria-labelledby="vcHistoryTitle">
+    <div class="vc-section-head">
+      <div><h3 id="vcHistoryTitle">最近任务</h3><p>生成记录、失败原因和重新生成入口。</p></div>
+      <button type="button" class="vc-btn vc-btn-ghost vc-btn-sm" id="vcHistoryRefresh">刷新</button>
+    </div>
+    <div class="vc-history-list" id="vcHistoryList"></div>
+    <p class="vc-empty" id="vcHistoryEmpty" hidden>还没有生成记录。</p>
+  </section>
+</div>

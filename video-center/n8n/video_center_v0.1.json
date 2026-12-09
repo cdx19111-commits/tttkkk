@@ -1,0 +1,301 @@
+{
+  "name": "视频创作中心 V0.1（prepare → script → tts → posters → render）",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "video-center-create",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "25d89e68-1379-4b98-82d6-091f2df0acd2",
+      "name": "视频任务入口",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "9feb9ce2-987a-448a-a223-7cb558e655aa"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8091/internal/stages/prepare",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ job_id: $json.body.job_id }) }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "id": "9e5312d7-2ab3-4236-867c-877f18ad1789",
+      "name": "1 准备素材",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8091/internal/stages/script",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ job_id: $json.job_id }) }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "id": "1219da1d-4624-42a4-af0c-489c2e4fb1c1",
+      "name": "2 生成讲解稿",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8091/internal/stages/tts",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ job_id: $json.job_id }) }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "id": "0e1febba-abb2-4472-9328-12c1a28fd58b",
+      "name": "3 生成配音字幕",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8091/internal/stages/posters",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ job_id: $json.job_id }) }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "id": "f8161423-8ef3-4d27-94cd-03e7648b50af",
+      "name": "4 生成四张图",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8091/internal/stages/render",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ job_id: $json.job_id }) }}",
+        "options": {
+          "timeout": 600000
+        }
+      },
+      "id": "75a1eb57-7332-47a8-b574-053b7ab4c299",
+      "name": "5 合成视频",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://host.docker.internal:8091/api/jobs/{{ $json.job_id }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "3923b56e-5cea-41d4-88a0-ec4de446aca7",
+      "name": "读取任务结果",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2035ae37-c4d4-4b85-831e-fa77266221cd",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "completed",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5a889541-9abc-439b-b707-5d16e9dba7fa",
+      "name": "任务是否完成",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "=任务失败：{{ $json.error || '未知原因' }}"
+      },
+      "id": "d73410b1-5385-45c3-b14f-1d68cbdaafba",
+      "name": "失败并记录原因",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1700,
+        520
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "f0b40930-95c0-4aba-bbce-5fb3b62d310b",
+      "name": "完成",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1700,
+        120
+      ]
+    }
+  ],
+  "connections": {
+    "视频任务入口": {
+      "main": [
+        [
+          {
+            "node": "1 准备素材",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "1 准备素材": {
+      "main": [
+        [
+          {
+            "node": "2 生成讲解稿",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2 生成讲解稿": {
+      "main": [
+        [
+          {
+            "node": "3 生成配音字幕",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3 生成配音字幕": {
+      "main": [
+        [
+          {
+            "node": "4 生成四张图",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4 生成四张图": {
+      "main": [
+        [
+          {
+            "node": "5 合成视频",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5 合成视频": {
+      "main": [
+        [
+          {
+            "node": "读取任务结果",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "读取任务结果": {
+      "main": [
+        [
+          {
+            "node": "任务是否完成",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "任务是否完成": {
+      "main": [
+        [
+          {
+            "node": "完成",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "失败并记录原因",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "active": false,
+  "pinData": {},
+  "versionId": "0e3a4569-b4a3-4232-b1fc-e519d3e3ed17",
+  "tags": []
+}
