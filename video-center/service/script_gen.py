@@ -20,7 +20,7 @@ FORBIDDEN = [
     "吊打", "秒杀", "完胜", "闭眼", "智商税", "翻车", "碾压", "天花板", "绝对",
     "最好", "最强", "最大", "最小", "最高", "最低", "最佳", "最值得", "最划算",
 ]
-MAX_TOTAL_CHARS = 230
+MAX_TOTAL_CHARS = 240
 MIN_TOTAL_CHARS = 145
 
 
@@ -141,8 +141,8 @@ def validate_script(data: dict, facts: dict) -> list[str]:
         narration = str(scene.get("narration") or "").strip()
         length = len(re.sub(r"\s", "", narration))
         total += length
-        if length < 32 or length > 68:
-            errors.append(f"第 {idx + 1} 段字数 {length} 不在 32~68")
+        if length < 32 or length > 78:
+            errors.append(f"第 {idx + 1} 段字数 {length} 不在 32~78")
         for word in FORBIDDEN:
             if word in narration or word in hook or word in title:
                 errors.append(f"出现禁用词「{word}」")

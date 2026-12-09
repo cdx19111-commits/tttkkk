@@ -12,6 +12,7 @@ import traceback
 from pathlib import Path
 
 import httpx
+from PIL import Image
 
 from . import config, facts as facts_lib, gallery, poster, render, script_gen, store, subs, tts
 
@@ -35,6 +36,13 @@ def _read_json(path: Path, default=None):
 
 def _save_json(path: Path, data) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _preview_image(source: Path, target: Path, width: int = 540) -> None:
+    with Image.open(source) as image:
+        image = image.convert("RGB")
+        image.thumbnail((width, width * 2), Image.LANCZOS)
+        image.save(target, "JPEG", quality=82, optimize=True)
 
 
 def _pick_image(model: dict) -> dict:
@@ -181,7 +189,12 @@ def make_posters(job_id: str) -> dict:
     _set_status(job_id, "posters", "生成四张业务图片")
     try:
         paths = poster.generate_posters(_job_dir(job_id), facts, script)
-        artifacts = {path.stem: path.name for path in paths}
+        artifacts = {}
+        for path in paths:
+            preview = path.with_name(path.stem + "_preview.jpg")
+            _preview_image(path, preview)
+            artifacts[path.stem] = path.name
+            artifacts[path.stem + "_preview"] = preview.name
 
         def mutate(data):
             data.setdefault("artifacts", {}).update(artifacts)
@@ -297,7 +310,9 @@ def job_detail(job: dict) -> dict:
     posters = []
     for key in ("poster_1_cover", "poster_2_params", "poster_3_diff", "poster_4_guide"):
         if artifacts.get(key):
-            posters.append({"key": key, "url": f"{base}/{artifacts[key]}"})
+            preview = artifacts.get(key + "_preview")
+            posters.append({"key": key, "url": f"{base}/{artifacts[key]}",
+                            "preview_url": f"{base}/{preview}" if preview else ""})
     video_url = f"{base}/{artifacts['final']}" if artifacts.get("final") else ""
     return {
         "id": job["id"],
@@ -327,7 +342,7 @@ def job_summary(job: dict) -> dict:
     payload = job.get("payload") or {}
     artifacts = payload.get("artifacts") or {}
     facts = payload.get("facts") or {}
-    cover = artifacts.get("poster_1_cover")
+    cover = artifacts.get("poster_1_cover_preview") or artifacts.get("poster_1_cover")
     return {
         "id": job["id"],
         "created_at": job["created_at"],
