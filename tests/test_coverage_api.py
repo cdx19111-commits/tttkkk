@@ -237,7 +237,6 @@ def test_model_table_supports_tablet_watch_laptop(tmp_path, monkeypatch):
     assert coverage_monitor._effective_colors(
         {"colors": ["黑", "白", "金"], "colors_dual_yes": ["黑"], "has_dual_yes": True},
         "laptop") == ["黑", "白", "金"]
-    assert coverage_client.get("/api/v1/coverage-monitor?category=watch").status_code == 422
     assert matepad["model_params"] == []
     unlinked = by_model["华为 擎云 C5"]
     assert unlinked["unlinked"] is True and unlinked["colors"] == []
@@ -374,3 +373,26 @@ def test_coverage_monitor_supports_earphone_pool(tmp_path, monkeypatch):
     assert result["summary"]["combinations_total"] == 3
     assert result["summary"]["combinations_covered"] == 0
     assert result["summary"]["combinations_missing"] == 3
+
+
+def test_coverage_monitor_supports_watch_pool(tmp_path, monkeypatch):
+    pool = {"generated_at": "watch-snapshot", "models": [
+        {"model_id": "w1", "brand": "Apple", "model": "Apple Watch Test",
+         "colors": ["黑色", "白色"], "colors_dual_yes": ["黑色"], "has_dual_yes": True},
+        {"model_id": "w2", "brand": "华为", "model": "华为 WATCH Test",
+         "colors": ["银色"], "colors_dual_yes": [], "has_dual_yes": False},
+    ]}
+    (tmp_path / "gaia_model_pool_watch.json").write_text(json.dumps(pool, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(coverage_monitor, "CATEGORY_POOL_ROOT", tmp_path)
+    result = coverage_monitor.coverage_monitor(category="watch", scope="all", q="", offset=0, limit=100, view="combinations")
+    assert result["category"] == "watch" and result["category_label"] == "智能手表"
+    assert result["summary"]["models_total"] == 2
+    # w1 有双维=是行，只用是色“黑色”；w2 用全部颜色“银色”。
+    assert result["summary"]["combinations_total"] == 2
+    assert result["summary"]["combinations_covered"] == 0
+    assert result["summary"]["combinations_missing"] == 2
+    response = TestClient(coverage_app)
+    response.headers["x-gallery-role"] = "business"
+    parsed = response.get("/api/v1/coverage-monitor?category=watch&scope=all").json()
+    assert parsed["category"] == "watch"
+    assert parsed["category_label"] == "智能手表"

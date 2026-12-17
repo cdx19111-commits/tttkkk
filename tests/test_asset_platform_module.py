@@ -94,4 +94,15 @@ def test_coverage_1_3_2_adds_earphone_card():
     assert "耳机" in meta["subtitle"]
     assert "earphone: {label: '耳机'}" in js
     assert "'phone', 'tablet', 'laptop', 'earphone'" in js
+
+
+def test_coverage_1_3_3_adds_watch_card():
+    version = ROOT / "frontend-modules/coverage/versions/1.3.3"
+    meta = json.loads((version / "module.json").read_text(encoding="utf-8"))
+    js = (version / "module.js").read_text(encoding="utf-8")
+    assert meta["version"] == "1.3.3"
+    assert "手表" in meta["subtitle"]
+    assert "watch: {label: '手表'}" in js
+    assert "'phone', 'tablet', 'laptop', 'earphone', 'watch'" in js
+    assert "coverageCategory === 'watch'" in js
     assert (ROOT / "frontend-modules/coverage/current").resolve() == version.resolve()
