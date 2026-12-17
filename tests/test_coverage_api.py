@@ -320,3 +320,40 @@ def test_model_table_survives_invalid_category_params(tmp_path, monkeypatch):
     assert result["param_fields"] == []
     assert result["model_params_status"] == "invalid"
     assert next(item for item in result["items"] if item["model_id"] == "t1")["model_params"] == []
+
+
+def test_earphone_model_table_and_five_fields(tmp_path, monkeypatch):
+    pool = {"generated_at": "earphone-snapshot", "models": [
+        {"model_id": "e1", "brand": "Apple", "model": "苹果 AirPods Max",
+         "colors": ["午夜蓝", "星光色"], "colors_dual_yes": [], "has_dual_yes": False,
+         "earphone_attrs": {"佩戴方式，仅耳机有": ["头戴式"]}},
+    ]}
+    (tmp_path / "gaia_model_pool_earphone.json").write_text(json.dumps(pool, ensure_ascii=False), encoding="utf-8")
+    fields = ["佩戴方式，仅耳机有", "蓝牙版本，仅耳机有", "类型，仅耳机、音响有",
+              "插头类型，仅耳机有", "充电形式，仅耳机有"]
+    (tmp_path / "model_params_earphone.json").write_text(json.dumps({
+        "generated_at": "2026-12-17T14:00:00+08:00",
+        "param_fields": fields,
+        "models": {"e1": {"model_name": "苹果 AirPods Max", "params": [
+            ["佩戴方式，仅耳机有", "头戴式"], ["充电形式，仅耳机有", "有线充电、无线充电"]]}},
+    }, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(coverage_monitor, "CATEGORY_POOL_ROOT", tmp_path)
+
+    result = coverage_monitor.model_asset_table(category="earphone", offset=0, limit=25)
+    assert result["category"] == "earphone" and result["category_label"] == "耳机"
+    assert result["total"] == 1
+    assert result["param_fields"] == fields
+    assert result["model_params_status"] == "ok" and result["model_params_available"] is True
+    item = result["items"][0]
+    assert item["colors"] == ["午夜蓝", "星光色"]
+    assert item["model_params"] == [
+        {"name": "佩戴方式，仅耳机有", "value": "头戴式"},
+        {"name": "充电形式，仅耳机有", "value": "有线充电、无线充电"},
+    ]
+
+
+def test_earphone_is_a_catalog_category():
+    from app import categories
+    assert categories.label("earphone") == "耳机"
+    assert categories.get("earphone")["gaia_cat3"] == ("耳机/耳麦",)
+    assert "earphone" in [item["id"] for item in categories.public_catalog()["categories"]]

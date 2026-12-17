@@ -50,6 +50,16 @@ CATEGORY_SPECS: tuple[dict[str, Any], ...] = (
         "note": "二期候选；SKU 语义为表带/表壳，不与手机共用",
     },
     {
+        "id": "earphone",
+        "label": "耳机",
+        "order": 35,
+        "dir_names": ("耳机", "耳机/耳麦"),
+        "gaia_cat3": ("耳机/耳麦",),
+        "spec_dims": ("color",),
+        "model_index": "gaia",
+        "note": "2026-12-17 接入；DataEase 耳机/耳麦，国行（不筛审核）",
+    },
+    {
         "id": "laptop",
         "label": "笔记本",
         "order": 40,

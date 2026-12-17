@@ -74,3 +74,13 @@ def test_current_platform_uses_one_model_table_for_all_categories():
     # 不再加载 white-gallery 图片库
     assert "/frontend-modules/manifest.json" not in js
     assert "platform.gallery" not in js
+
+
+def test_asset_platform_1_1_17_has_earphone_option_and_param_columns():
+    version = ROOT / "frontend-modules/asset-platform/versions/1.1.17"
+    meta = json.loads((version / "module.json").read_text(encoding="utf-8"))
+    js = (version / "module.js").read_text(encoding="utf-8")
+    assert meta["version"] == "1.1.17"
+    assert '<option value="earphone">耳机</option>' in js
+    assert "data.param_fields" in js
+    assert (ROOT / "frontend-modules/asset-platform/current").resolve() == version.resolve()

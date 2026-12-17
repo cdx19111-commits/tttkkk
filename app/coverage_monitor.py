@@ -31,8 +31,10 @@ CATEGORY_POOL_FILES = {
     "tablet": "gaia_model_pool_tablet.json",
     "watch": "gaia_model_pool_watch.json",
     "laptop": "gaia_model_pool_laptop.json",
+    "earphone": "gaia_model_pool_earphone.json",
 }
-CATEGORY_LABELS = {"phone": "手机", "tablet": "平板电脑", "watch": "智能手表", "laptop": "笔记本"}
+CATEGORY_LABELS = {"phone": "手机", "tablet": "平板电脑", "watch": "智能手表", "laptop": "笔记本",
+                   "earphone": "耳机"}
 
 # launch_year 数据修正表（model_id → 正确上市年份）。
 # 池里这几条的年份是错的，会让 2020 年以前的机型混进笔记本型号表。
@@ -53,8 +55,10 @@ CATEGORY_DISPLAY_RULES = {
     "laptop": {"min_year": 2020, "require_colors": True, "allow_unlinked": False},
     "tablet": {"min_year": None, "require_colors": True, "allow_unlinked": True},
     "watch": {"min_year": None, "require_colors": True, "allow_unlinked": True},
+    "earphone": {"min_year": None, "require_colors": True, "allow_unlinked": False},
 }
-CATEGORY_PARAMS_FILES = {"tablet": "model_params_tablet.json", "laptop": "model_params_laptop.json"}
+CATEGORY_PARAMS_FILES = {"tablet": "model_params_tablet.json", "laptop": "model_params_laptop.json",
+                         "earphone": "model_params_earphone.json"}
 _CATEGORY_PARAMS_CACHE: dict[str, dict] = {}
 
 
@@ -409,7 +413,7 @@ def model_asset_table(q: str = "", brand: str = "", model_id: str = "", color: s
                       limit: int = Query(25, ge=1, le=100), tag_filter: str = ""):
     """One row per model: 型号在前，其余字段（含图片）都是该型号的参数。
 
-    phone 继续使用既有 A 级白底覆盖口径；tablet / watch / laptop 读取各自
+    phone 继续使用既有 A 级白底覆盖口径；tablet / watch / laptop / earphone 读取各自
     的 Gaia 只读型号池，图片取当前已发布的白底图。
     """
     if category not in CATEGORY_LABELS:
