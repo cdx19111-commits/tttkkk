@@ -357,3 +357,20 @@ def test_earphone_is_a_catalog_category():
     assert categories.label("earphone") == "耳机"
     assert categories.get("earphone")["gaia_cat3"] == ("耳机/耳麦",)
     assert "earphone" in [item["id"] for item in categories.public_catalog()["categories"]]
+
+
+def test_coverage_monitor_supports_earphone_pool(tmp_path, monkeypatch):
+    pool = {"generated_at": "earphone-snapshot", "models": [
+        {"model_id": "e1", "brand": "Apple", "model": "苹果 AirPods Max",
+         "colors": ["午夜蓝", "星光色"], "colors_dual_yes": [], "has_dual_yes": False},
+        {"model_id": "e2", "brand": "beats", "model": "Beats EP",
+         "colors": ["蓝色"], "colors_dual_yes": [], "has_dual_yes": False},
+    ]}
+    (tmp_path / "gaia_model_pool_earphone.json").write_text(json.dumps(pool, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(coverage_monitor, "CATEGORY_POOL_ROOT", tmp_path)
+    result = coverage_monitor.coverage_monitor(category="earphone", scope="all", q="", offset=0, limit=100, view="combinations")
+    assert result["category"] == "earphone" and result["category_label"] == "耳机"
+    assert result["summary"]["models_total"] == 2
+    assert result["summary"]["combinations_total"] == 3
+    assert result["summary"]["combinations_covered"] == 0
+    assert result["summary"]["combinations_missing"] == 3

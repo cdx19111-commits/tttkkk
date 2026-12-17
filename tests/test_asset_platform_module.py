@@ -84,3 +84,14 @@ def test_asset_platform_1_1_17_has_earphone_option_and_param_columns():
     assert '<option value="earphone">耳机</option>' in js
     assert "data.param_fields" in js
     assert (ROOT / "frontend-modules/asset-platform/current").resolve() == version.resolve()
+
+
+def test_coverage_1_3_2_adds_earphone_card():
+    version = ROOT / "frontend-modules/coverage/versions/1.3.2"
+    meta = json.loads((version / "module.json").read_text(encoding="utf-8"))
+    js = (version / "module.js").read_text(encoding="utf-8")
+    assert meta["version"] == "1.3.2"
+    assert "耳机" in meta["subtitle"]
+    assert "earphone: {label: '耳机'}" in js
+    assert "'phone', 'tablet', 'laptop', 'earphone'" in js
+    assert (ROOT / "frontend-modules/coverage/current").resolve() == version.resolve()

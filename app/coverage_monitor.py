@@ -304,7 +304,7 @@ def coverage_upload_context(model_id: str, color: str):
 
 @router.get("/coverage-monitor")
 def coverage_monitor(scope: str = Query("post2021", pattern="^(all|post2021)$"),
-                     category: str = Query("phone", pattern="^(phone|tablet|laptop)$"),
+                     category: str = Query("phone", pattern="^(phone|tablet|laptop|earphone)$"),
                      q: str = "", offset: int = Query(0, ge=0),
                      limit: int = Query(100, ge=1, le=500), view: str = "combinations"):
     if category == "phone":
