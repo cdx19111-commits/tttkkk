@@ -3,13 +3,13 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = ROOT / "frontend-modules/douyin-main/versions/1.0.31"
+VERSION = ROOT / "frontend-modules/douyin-main/versions/1.0.33"
 
 
 def test_douyin_main_filter_release_is_complete():
     meta = json.loads((VERSION / "module.json").read_text(encoding="utf-8"))
     assert meta["id"] == "douyin-main"
-    assert meta["version"] == "1.0.31"
+    assert meta["version"] == "1.0.33"
     assert all((VERSION / name).is_file()
                for name in ("index.html", "module.js", "module.css"))
 
@@ -60,7 +60,8 @@ def test_shop_filter_shows_shop_name_without_owner():
     js = (VERSION / "module.js").read_text(encoding="utf-8")
     assert "function shopDisplayName(" in js
     assert "[（(][^（）()]*[）)]" in js
-    assert "label: shopDisplayName(x.name)" in js
+    assert "function shopOptionLabel(" in js
+    assert "label: shopOptionLabel(x)" in js
 
 
 def test_empty_state_explains_template_without_shop_items():
