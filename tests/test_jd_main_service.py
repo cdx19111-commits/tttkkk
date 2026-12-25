@@ -289,3 +289,32 @@ def test_rename_keeps_revision_and_template_preview_image(jd_env):
     assert client.post(f"/api/v1/main-images/jd/templates/{template_id}/rename",
                        json={"name": "x" * 61}).status_code == 400
     assert client.get("/api/v1/main-images/jd/templates").json()["items"][0]["name"] == "再改一次"
+
+
+def test_delete_generated_main_removes_record_file_and_allows_regeneration(jd_env):
+    client = jd_env
+    template = _create_template(client).json()
+    key = client.get("/api/v1/main-images/jd/models?limit=100").json()["items"][0]["key"]
+    generated = client.post("/api/v1/main-images/jd/generate", json={"model_key": key})
+    assert generated.status_code == 200 and generated.json()["status"] == "ok"
+    output_url = generated.json()["output_url"].split("&t=")[0]
+    assert client.get(output_url).status_code == 200
+    assert client.get(f"/api/v1/main-images/jd/output-thumb?model_key={key}&size=200").status_code == 200
+
+    deleted = client.post("/api/v1/main-images/jd/output/delete", json={"model_key": key})
+    assert deleted.status_code == 200
+    data = deleted.json()
+    assert data["deleted"] is True and data["file_removed"] is True
+    assert client.get(output_url).status_code == 404
+    assert client.get(f"/api/v1/main-images/jd/output-thumb?model_key={key}&size=200").status_code == 404
+
+    models = client.get("/api/v1/main-images/jd/models?limit=100").json()
+    assert models["stats"]["ok"] == 0 and models["stats"]["missing"] == 2
+    assert all(item["status"] == "missing" for item in models["items"])
+    assert client.post("/api/v1/main-images/jd/output/delete", json={"model_key": key}).status_code == 404
+    assert client.post("/api/v1/main-images/jd/output/delete", json={"model_key": ""}).status_code == 400
+
+    # 删除后回到未生成，可以重新生成
+    again = client.post("/api/v1/main-images/jd/generate", json={"model_key": key})
+    assert again.status_code == 200 and again.json()["status"] == "ok"
+    assert client.get("/api/v1/main-images/jd/models?status=ok").json()["total"] == 1

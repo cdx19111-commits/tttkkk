@@ -820,6 +820,46 @@ def jd_output_thumb(model_key: str = Query(...), size: int = Query(360, ge=80, l
                         headers={"Cache-Control": "private, max-age=86400"})
 
 
+@router.post("/output/delete")
+async def jd_delete_output(request: Request):
+    """删除一张已生成的京东主图（badcase 处理）：删生成记录 + 输出文件 + 缩略图缓存。
+
+    只动 jd_generated 和 jd-main 的输出文件，不碰白底源图、模板和 gallery.db。
+    删除后该型号回到未生成状态，可以重新生成。
+    """
+    payload = await request.json()
+    model_key = str(payload.get("model_key") or "")
+    if not model_key:
+        raise HTTPException(400, "缺少型号")
+    conn = _open_db()
+    try:
+        row = conn.execute("select * from jd_generated where model_key=?",
+                           (model_key,)).fetchone()
+        if not row:
+            raise HTTPException(404, "这条主图不存在或已经删除")
+        conn.execute("delete from jd_generated where model_key=?", (model_key,))
+        conn.commit()
+    finally:
+        conn.close()
+    file_removed = False
+    if row["output_path"]:
+        try:
+            path = _output_dir() / row["output_path"]
+            if path.is_file():
+                path.unlink()
+                file_removed = True
+        except OSError:
+            pass
+    digest = hashlib.sha1(model_key.encode("utf-8")).hexdigest()[:10]
+    try:
+        for cached in _thumb_dir().glob(f"{digest}-*.jpg"):
+            cached.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return {"ok": True, "model_key": model_key, "deleted": True,
+            "file_removed": file_removed}
+
+
 @router.post("/download-selected")
 async def jd_download_selected(request: Request):
     payload = await request.json()
