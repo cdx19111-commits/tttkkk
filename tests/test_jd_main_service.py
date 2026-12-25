@@ -251,3 +251,41 @@ def test_restricted_white_assets_are_not_offered(jd_env, tmp_path, monkeypatch):
     assert payload["total"] == 1
     assert payload["items"][0]["asset_id"] == "asset_b"
     assert payload["items"][0]["model_name"].endswith("YOGA 14")
+
+
+def test_rename_keeps_revision_and_template_preview_image(jd_env):
+    client = jd_env
+    created = _create_template(client, name="旧名字").json()
+    template_id = created["id"]
+
+    renamed = client.post(f"/api/v1/main-images/jd/templates/{template_id}/rename",
+                          json={"name": "新名字"})
+    assert renamed.status_code == 200
+    data = renamed.json()
+    assert data["name"] == "新名字"
+    assert data["revision"] == created["revision"] == 1
+    assert data["active"] is True
+    assert client.get("/api/v1/main-images/jd/templates").json()["items"][0]["name"] == "新名字"
+
+    # 重命名不影响生成记录：不涨 revision，也不把已生成图变成待更新
+    key = client.get("/api/v1/main-images/jd/models?limit=100").json()["items"][0]["key"]
+    generated = client.post("/api/v1/main-images/jd/generate", json={"model_key": key})
+    assert generated.status_code == 200 and generated.json()["status"] == "ok"
+    again = client.post(f"/api/v1/main-images/jd/templates/{template_id}/rename",
+                        json={"name": "再改一次"})
+    assert again.status_code == 200 and again.json()["revision"] == 1
+    assert client.get("/api/v1/main-images/jd/models?status=ok").json()["total"] == 1
+
+    # 模板卡片缩略图 = 实际套用该模板后的效果图（480px JPEG）
+    preview = client.get(f"/api/v1/main-images/jd/templates/{template_id}/preview-image")
+    assert preview.status_code == 200
+    assert preview.headers["content-type"].startswith("image/jpeg")
+    with Image.open(io.BytesIO(preview.content)) as image:
+        assert image.size == (480, 480)
+
+    # 空名字拒绝
+    assert client.post(f"/api/v1/main-images/jd/templates/{template_id}/rename",
+                       json={"name": "   "}).status_code == 400
+    assert client.post(f"/api/v1/main-images/jd/templates/{template_id}/rename",
+                       json={"name": "x" * 61}).status_code == 400
+    assert client.get("/api/v1/main-images/jd/templates").json()["items"][0]["name"] == "再改一次"

@@ -554,6 +554,67 @@ def jd_template_image(template_id: int):
                         headers={"Cache-Control": "private, no-cache"})
 
 
+@router.post("/templates/{template_id}/rename")
+async def jd_rename_template(template_id: int, request: Request):
+    """改模板名称；不动版式，所以不涨 revision，不会把已生成主图标成待更新。"""
+    payload = await request.json()
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise HTTPException(400, "模板名称不能为空")
+    if len(name) > 60:
+        raise HTTPException(400, "模板名称不能超过 60 个字")
+    conn = _open_db()
+    try:
+        row = _require_template(conn, template_id)
+        if name != row["name"]:
+            conn.execute("update jd_templates set name=?, updated_at=? where id=?",
+                         (name, srv.now(), template_id))
+            conn.commit()
+            row = conn.execute("select * from jd_templates where id=?", (template_id,)).fetchone()
+    finally:
+        conn.close()
+    return _template_payload(row)
+
+
+JD_PREVIEW_MODEL_KEY = "apple:macbookair24年13寸"
+
+
+def _preview_sample_item():
+    """模板卡片缩略图用的示例型号；找不到固定示例就退回型号池第一个。"""
+    item = jd_item(JD_PREVIEW_MODEL_KEY)
+    if item is not None:
+        return item
+    items = jd_catalog()
+    return items[0] if items else None
+
+
+@router.get("/templates/{template_id}/preview-image")
+def jd_template_preview_image(template_id: int):
+    """模板卡片的缩略图 = 用固定笔记本示例型号实际套一遍该模板的效果。"""
+    conn = _open_db()
+    try:
+        row = _require_template(conn, template_id)
+    finally:
+        conn.close()
+    item = _preview_sample_item()
+    if not item:
+        raise HTTPException(409, "没有可用于预览的笔记本型号")
+    cfg = json.loads(row["config_json"])
+    image = _compose_for_item(item, cfg, row["image_path"] or "")
+    from PIL import Image
+    if image.mode == "RGBA":
+        background = Image.new("RGB", image.size, "white")
+        background.paste(image, mask=image.getchannel("A"))
+        image = background
+    else:
+        image = image.convert("RGB")
+    image.thumbnail((480, 480), Image.Resampling.LANCZOS)
+    buffer = BytesIO()
+    image.save(buffer, "JPEG", quality=88)
+    return Response(buffer.getvalue(), media_type="image/jpeg",
+                    headers={"Cache-Control": "private, no-cache"})
+
+
 # ---------------------------------------------------------------------------
 # 接口：商品图 / 预览 / 生成 / 下载
 # ---------------------------------------------------------------------------

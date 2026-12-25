@@ -1,0 +1,172 @@
+<section class="jd-surface" id="jdApp">
+  <div class="jd-topbar">
+    <div class="jd-tabs" role="tablist" aria-label="京东主图视图">
+      <button type="button" class="jd-tab active" data-jd-tab="library" role="tab" aria-selected="true">主图库</button>
+      <button type="button" class="jd-tab" data-jd-tab="generate" role="tab" aria-selected="false">主图生成</button>
+    </div>
+    <span class="jd-top-note muted">笔记本品类 · 模板化制作</span>
+  </div>
+
+  <div id="jdLibraryPane">
+    <div class="jd-stats">
+      <div class="jd-stat"><b id="jdLibTotal">—</b><span>已生成主图</span></div>
+      <div class="jd-stat"><b id="jdLibTemplates">—</b><span>可用模板</span></div>
+      <div class="jd-stat"><b id="jdLibSelected">0</b><span>已选</span></div>
+    </div>
+    <div class="panel jd-panel">
+      <div class="jd-panel-head">
+        <div>
+          <h2>京东主图库</h2>
+          <p class="muted">这里展示已经制作好的京东主图，一个型号保存最新一张。</p>
+        </div>
+        <button id="jdLibReload" class="btn ghost" type="button">刷新</button>
+      </div>
+      <div class="jd-toolbar">
+        <input id="jdLibSearch" type="search" placeholder="搜索型号或品牌" autocomplete="off">
+        <span id="jdLibSelectionInfo" class="muted jd-selection-info">已选 0 张</span>
+        <button id="jdLibSelectAll" class="btn ghost" type="button">全选当前列表</button>
+        <button id="jdLibClear" class="btn ghost" type="button">清空</button>
+        <button id="jdLibDownload" class="btn primary" type="button" disabled>批量下载 ZIP</button>
+      </div>
+    </div>
+    <div class="jd-grid" id="jdLibGrid"></div>
+    <div class="jd-more-wrap"><button id="jdLibMore" class="btn ghost" type="button" hidden>加载更多</button></div>
+    <div class="empty" id="jdLibEmpty" hidden>还没有京东主图，去「主图生成」做一个模板后生成吧。</div>
+  </div>
+
+  <div id="jdGeneratePane" hidden>
+    <div class="jd-gen-head">
+      <div>
+        <h2>京东主图生成</h2>
+        <p class="muted">笔记本品类。先建一个模板，把商品图和型号文字拖到合适的位置和大小，保存后就能拿去生成主图。</p>
+        <p class="muted" id="jdGenTemplateHint"></p>
+      </div>
+      <div class="jd-gen-actions">
+        <button id="jdGenTemplates" class="btn jd-template-manage" type="button" title="新建 / 重命名 / 编辑版式">模板管理</button>
+        <button id="jdGenRefresh" class="btn ghost" type="button">刷新</button>
+        <button id="jdGenGenerateSelected" class="btn primary" type="button" disabled>生成选中（0）</button>
+      </div>
+    </div>
+
+    <div class="jd-stats jd-gen-stats">
+      <div class="jd-stat"><b id="jdGenTotal">—</b><span>笔记本型号</span></div>
+      <div class="jd-stat"><b id="jdGenOk">—</b><span>已生成</span></div>
+      <div class="jd-stat"><b id="jdGenMissing">—</b><span>未生成</span></div>
+      <div class="jd-stat"><b id="jdGenStale">—</b><span>待更新</span></div>
+      <div class="jd-stat"><b id="jdGenFailed">—</b><span>失败</span></div>
+    </div>
+
+    <div class="jd-progress" id="jdGenProgress" hidden>
+      <div class="jd-progress-track"><span id="jdGenProgressBar"></span></div>
+      <span id="jdGenProgressText" class="muted"></span>
+      <button id="jdGenProgressStop" class="btn ghost" type="button">停止</button>
+    </div>
+
+    <div class="jd-template-panel" id="jdTemplatePanel" hidden>
+      <div class="jd-panel-head">
+        <div>
+          <h3>模板管理</h3>
+          <p class="muted">模板 = 1080×1080 画布 + 商品图的位置和大小 + 型号文字的位置和大小。标为「当前使用」的模板会用来生成主图。</p>
+        </div>
+        <button id="jdTemplateClose" class="btn ghost" type="button">关闭</button>
+      </div>
+      <div class="jd-template-new">
+        <label class="jd-field">
+          <span>模板名称</span>
+          <input id="jdTemplateName" type="text" maxlength="60" placeholder="例如：京东笔记本主图 A 版">
+        </label>
+        <label class="jd-field jd-file-field">
+          <span>背景图（可选）</span>
+          <input id="jdTemplateFile" type="file" accept="image/png,image/jpeg,image/webp">
+          <span id="jdTemplateFileName" class="muted">不选则使用纯白底</span>
+        </label>
+        <button id="jdTemplateCreate" class="btn primary" type="button">新建模板并编辑版式</button>
+        <p class="muted jd-template-hint">背景图要求 800–3000 正方形 PNG / JPEG / WebP，≤5MB；不选就是纯白底。模板里只放背景设计，商品图和型号文字由系统叠加。</p>
+      </div>
+      <div id="jdTemplateList" class="jd-template-list"></div>
+      <p id="jdTemplateStatus" class="muted"></p>
+    </div>
+
+    <div class="panel jd-panel">
+      <div class="jd-toolbar">
+        <input id="jdGenSearch" type="search" placeholder="搜索型号或品牌" autocomplete="off">
+        <select id="jdGenBrand" aria-label="按品牌筛选"><option value="">全部品牌</option></select>
+        <select id="jdGenStatus" aria-label="按状态筛选">
+          <option value="">全部状态</option>
+          <option value="missing">未生成</option>
+          <option value="ok">已生成</option>
+          <option value="stale">待更新</option>
+          <option value="failed">失败</option>
+        </select>
+        <button id="jdGenSelectAll" class="btn ghost" type="button">全选当前筛选</button>
+        <button id="jdGenClear" class="btn ghost" type="button">清空选择</button>
+        <span id="jdGenSelectionInfo" class="muted jd-selection-info">已选 0 个</span>
+      </div>
+      <div class="jd-model-list" id="jdGenList"></div>
+      <div class="jd-more-wrap">
+        <button id="jdGenMore" class="btn ghost" type="button" hidden>加载更多</button>
+        <span id="jdGenLoaded" class="muted"></span>
+      </div>
+      <div class="empty" id="jdGenEmpty" hidden>没有符合条件的型号</div>
+    </div>
+
+    <div class="jd-layout" id="jdLayoutModal" hidden role="dialog" aria-modal="true" aria-label="编辑模板版式">
+      <div class="jd-layout-panel">
+        <button class="jd-layout-close" id="jdLayoutClose" type="button" aria-label="关闭">×</button>
+        <div class="jd-layout-head">
+          <h3 id="jdLayoutTitle">编辑模板版式</h3>
+          <p class="muted">拖动画面里的商品图和型号文字来移动位置；用右侧滑块调大小。保存后这个模板就能用来生成主图。</p>
+        </div>
+        <div class="jd-layout-body">
+          <div class="jd-layout-stage" id="jdLayoutStage">
+            <img class="jd-layout-template" id="jdLayoutTemplate" alt="">
+            <div class="jd-layout-product" id="jdLayoutProductWrap"><img id="jdLayoutProduct" alt="商品图"></div>
+            <div class="jd-layout-text" id="jdLayoutText"></div>
+            <img class="jd-layout-exact" id="jdLayoutExact" alt="最终效果" hidden>
+          </div>
+          <aside class="jd-layout-controls">
+            <label>预览型号 <select id="jdLayoutModel"></select></label>
+            <button id="jdLayoutReloadProduct" class="btn ghost" type="button">重新读取商品图</button>
+            <label>商品图大小 <span id="jdLayoutScaleValue" class="muted">100%</span>
+              <input id="jdLayoutScale" type="range" min="40" max="150" value="100">
+            </label>
+            <label>型号文字大小 <span id="jdLayoutFontValue" class="muted">56</span>
+              <input id="jdLayoutFont" type="range" min="20" max="120" value="56">
+            </label>
+            <label>文字内容（留空则自动用型号名）
+              <input id="jdLayoutTextInput" type="text" maxlength="80" placeholder="留空则使用型号名">
+            </label>
+            <div class="jd-layout-align">
+              <button class="btn ghost" type="button" data-jd-align="center">横向居中</button>
+              <button class="btn ghost" type="button" data-jd-align="top">文字置顶</button>
+              <button class="btn ghost" type="button" data-jd-align="reset">重置版式</button>
+              <button id="jdLayoutExactBtn" class="btn ghost" type="button">查看最终效果</button>
+              <button id="jdLayoutBackEdit" class="btn ghost" type="button" hidden>返回编辑</button>
+            </div>
+            <div class="jd-layout-save-row">
+              <button id="jdLayoutSave" class="btn primary" type="button">保存模板</button>
+              <button id="jdLayoutCancel" class="btn ghost" type="button">取消</button>
+            </div>
+            <p id="jdLayoutStatus" class="muted"></p>
+          </aside>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="jd-modal" id="jdPreviewModal" hidden role="dialog" aria-modal="true" aria-label="京东主图预览">
+    <div class="jd-modal-panel">
+      <button class="jd-modal-close" id="jdPreviewClose" type="button" aria-label="关闭预览">×</button>
+      <div class="jd-preview-head">
+        <strong id="jdPreviewTitle"></strong>
+        <span id="jdPreviewMeta" class="muted"></span>
+      </div>
+      <div class="jd-preview-body"><img id="jdPreviewImage" alt="京东主图"></div>
+      <div class="jd-preview-actions">
+        <a id="jdPreviewDownload" class="btn ghost" href="#" download>下载原图</a>
+        <button id="jdPreviewRegenerate" class="btn primary" type="button">用当前模板重新生成</button>
+        <span id="jdPreviewStatus" class="muted"></span>
+      </div>
+    </div>
+  </div>
+</section>
