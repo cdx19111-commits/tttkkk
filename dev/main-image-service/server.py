@@ -1852,6 +1852,13 @@ def preview(model_key: str, template_id: Optional[int] = None, shop_id: str = SH
                     headers={"Cache-Control": "private, no-cache"})
 
 
+# 京东主图（笔记本）接口：/api/v1/main-images/jd/*，独立文件、独立数据表，
+# 不改抖音主图的店铺/模板/生成逻辑。
+from jd_main import router as jd_main_router  # noqa: E402
+
+app.include_router(jd_main_router)
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=8106)
