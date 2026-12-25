@@ -1,0 +1,9 @@
+{
+  "id": "jd-main",
+  "version": "1.0.2",
+  "title": "京东主图",
+  "subtitle": "笔记本模板制作 · 拖拽排版生成主图",
+  "nav_label": "京东主图",
+  "icon": "▤",
+  "order": 21
+}
