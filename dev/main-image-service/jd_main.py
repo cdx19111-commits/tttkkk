@@ -118,17 +118,48 @@ def reset_catalog_cache() -> None:
         _CATALOG.update(at=0.0, items=[], by_key={})
 
 
+def _restricted_asset_ids() -> set[str]:
+    """白底图库里「冻结」的图片（publish_state=restricted）不参与京东主图。
+
+    load_catalog_sources 是抖音主图也在用的共享目录，不在这里改它的口径；
+    京东主图自己按白底图库的可见规则把 restricted 剔除。测试里没有真实
+    gallery.db 时返回空集合，不影响目录构造。
+    """
+    try:
+        conn = sqlite3.connect(f"file:{srv.REAL_DB}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return set()
+    try:
+        rows = conn.execute(
+            "select id from image_assets where category=? and asset_kind='white' "
+            "and coalesce(publish_state,'')='restricted'", (JD_CATEGORY,)).fetchall()
+        return {str(row[0]) for row in rows}
+    except sqlite3.Error:
+        return set()
+    finally:
+        conn.close()
+
+
 def _build_catalog() -> list[dict]:
     grouped = load_catalog_sources(srv.REAL_DB)
+    restricted = _restricted_asset_ids()
     items: list[dict] = []
     seen: set[str] = set()
     for (category, group, model_part), assets in grouped.items():
         if category != JD_CATEGORY or not assets:
             continue
+        if not str(model_part or "").strip():
+            # 极少数白底图没有型号名 / model_dir，不能作为可生成的型号。
+            continue
+        assets = [a for a in assets if str(a.asset_id) not in restricted]
+        if not assets:
+            continue
         best = sorted(assets, key=lambda a: (a.quality != "A", is_black(a.color),
                                                a.color or "", a.asset_id))[0]
         brand_label = _brand_display_name(best.brand, group)
         raw_name = str(best.model_name or model_part or "").strip()
+        if not raw_name:
+            continue
         short = _strip_brand_prefix(raw_name, brand_label).strip() or raw_name or model_part
         display = srv.display_model_name(SimpleNamespace(
             model_name=short, brand_label=brand_label, brand=group))

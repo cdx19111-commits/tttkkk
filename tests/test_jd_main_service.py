@@ -230,3 +230,24 @@ def test_model_filters_and_brand_counts(jd_env):
     assert missing["total"] == 2
     none = client.get("/api/v1/main-images/jd/models?q=不存在的型号").json()
     assert none["total"] == 0 and none["items"] == []
+
+
+def test_restricted_white_assets_are_not_offered(jd_env, tmp_path, monkeypatch):
+    import sqlite3
+
+    gallery = tmp_path / "gallery.db"
+    conn = sqlite3.connect(gallery)
+    conn.execute("create table image_assets(id text, category text, asset_kind text, publish_state text)")
+    conn.executemany("insert into image_assets values (?,?,?,?)", [
+        ("asset_a", "laptop", "white", "restricted"),
+        ("asset_b", "laptop", "white", "published"),
+    ])
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(server, "REAL_DB", gallery)
+    jd_main.reset_catalog_cache()
+
+    payload = jd_env.get("/api/v1/main-images/jd/models?limit=100").json()
+    assert payload["total"] == 1
+    assert payload["items"][0]["asset_id"] == "asset_b"
+    assert payload["items"][0]["model_name"].endswith("YOGA 14")
