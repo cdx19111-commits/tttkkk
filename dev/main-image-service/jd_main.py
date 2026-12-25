@@ -104,13 +104,71 @@ def _output_name(model_key: str) -> str:
     return hashlib.sha256(model_key.encode("utf-8")).hexdigest()[:24] + ".png"
 
 
+def _unlink_generated_files(model_key: str, output_path: str) -> bool:
+    """删除一张已生成主图的输出 PNG 和缩略图缓存，返回是否删到了 PNG。"""
+    removed = False
+    if output_path:
+        try:
+            path = _output_dir() / output_path
+            if path.is_file():
+                path.unlink()
+                removed = True
+        except OSError:
+            pass
+    digest = hashlib.sha1(model_key.encode("utf-8")).hexdigest()[:10]
+    try:
+        for cached in _thumb_dir().glob(f"{digest}-*.jpg"):
+            cached.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return removed
+
+
+def prune_out_of_scope() -> dict:
+    """清掉不在当前前端可见型号池里的 jd_generated 记录和输出文件。
+
+    一次性治理用：把旧目录里生成的主图（型号/源图已不在前端可见范围）
+    全部删除。返回删了哪些 key，方便留档。
+    """
+    items = jd_catalog()
+    allowed_keys = {item["key"] for item in items}
+    allowed_assets = {str(item["asset_id"]) for item in items}
+    conn = _open_db()
+    try:
+        rows = conn.execute(
+            "select model_key, asset_id, output_path from jd_generated").fetchall()
+        doomed = [row for row in rows
+                  if row["model_key"] not in allowed_keys
+                  or str(row["asset_id"]) not in allowed_assets]
+        for row in doomed:
+            conn.execute("delete from jd_generated where model_key=?", (row["model_key"],))
+        conn.commit()
+    finally:
+        conn.close()
+    removed_files = 0
+    for row in doomed:
+        if _unlink_generated_files(row["model_key"], row["output_path"] or ""):
+            removed_files += 1
+    return {"removed": len(doomed), "removed_keys": [row["model_key"] for row in doomed],
+            "removed_files": removed_files}
+
+
 # ---------------------------------------------------------------------------
-# 笔记本型号池（复用白底图库的 A/B 级白底图）
+# 笔记本型号池：与「图片资产管理平台」前端可见的笔记本范围完全一致
 # ---------------------------------------------------------------------------
 
 _CATALOG_LOCK = threading.Lock()
 _CATALOG: dict = {"at": 0.0, "items": [], "by_key": {}}
-_CATALOG_TTL = 120.0
+_CATALOG_TTL = 30.0
+
+# 与 app/coverage_monitor.py CATEGORY_DISPLAY_RULES['laptop'] 相同的可见门槛：
+# 在 Gaia 笔记本池里、有标准色、launch_year >= 2020（含两个错年份修正），
+# 图片必须 published + A 级 + 无 disposition 软隐藏标记。前端看不到的一律不进池。
+JD_LAPTOP_POOL_PATH = Path(os.environ.get(
+    "MAIN_IMAGE_JD_LAPTOP_POOL",
+    "/app/gaia_runtime/gaia_model_pool_laptop.json"))
+JD_LAPTOP_MIN_YEAR = 2020
+JD_LAPTOP_LAUNCH_YEAR_FIXES = {"3517": 2014, "6733": 2018}
 
 
 def reset_catalog_cache() -> None:
@@ -118,31 +176,58 @@ def reset_catalog_cache() -> None:
         _CATALOG.update(at=0.0, items=[], by_key={})
 
 
-def _restricted_asset_ids() -> set[str]:
-    """白底图库里「冻结」的图片（publish_state=restricted）不参与京东主图。
+def _visible_laptop_model_ids() -> set[str]:
+    """商品资产管理平台笔记本型号表当前可见的 model_id 集合。
 
-    load_catalog_sources 是抖音主图也在用的共享目录，不在这里改它的口径；
-    京东主图自己按白底图库的可见规则把 restricted 剔除。测试里没有真实
-    gallery.db 时返回空集合，不影响目录构造。
+    与 app/coverage_monitor.py 的 _category_model_items 同一套条件：
+    Gaia 笔记本池内有 colors，且有上市年份时 >= 2020（LAUNCH_YEAR_FIXES 同步）。
+    读不到池文件就报错：宁可不展示，也不能退回旧的全量目录。
     """
+    path = Path(JD_LAPTOP_POOL_PATH)
     try:
-        conn = sqlite3.connect(f"file:{srv.REAL_DB}?mode=ro", uri=True)
-    except sqlite3.Error:
-        return set()
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(
+            f"京东主图型号池不可用：读不到 Gaia 笔记本型号池 {path}") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
+        raise RuntimeError("京东主图型号池不可用：Gaia 笔记本型号池格式无效")
+    valid: set[str] = set()
+    for model in payload["models"]:
+        mid = str(model.get("model_id") or "").strip()
+        if not mid:
+            continue
+        colors = [str(c).strip() for c in (model.get("colors") or []) if str(c).strip()]
+        if not colors:
+            continue
+        year = JD_LAPTOP_LAUNCH_YEAR_FIXES.get(mid, model.get("launch_year"))
+        if isinstance(year, int) and year < JD_LAPTOP_MIN_YEAR:
+            continue
+        valid.add(mid)
+    if not valid:
+        raise RuntimeError("京东主图型号池不可用：Gaia 笔记本型号池为空")
+    return valid
+
+
+def _blocked_asset_ids() -> set[str]:
+    """不在前端可见口径里的白底图：非 published、非 A 级、或带 disposition 软隐藏标记。"""
+    conn = sqlite3.connect(f"file:{srv.REAL_DB}?mode=ro", uri=True)
     try:
         rows = conn.execute(
-            "select id from image_assets where category=? and asset_kind='white' "
-            "and coalesce(publish_state,'')='restricted'", (JD_CATEGORY,)).fetchall()
+            "select id from image_assets where lower(category)='laptop' "
+            "and lower(coalesce(asset_kind,''))='white' and ("
+            " lower(coalesce(publish_state,'')) <> 'published' "
+            " or coalesce(disposition,'') <> '' "
+            " or upper(coalesce(quality_level,'')) <> 'A')"
+        ).fetchall()
         return {str(row[0]) for row in rows}
-    except sqlite3.Error:
-        return set()
     finally:
         conn.close()
 
 
 def _build_catalog() -> list[dict]:
+    valid_model_ids = _visible_laptop_model_ids()
+    blocked = _blocked_asset_ids()
     grouped = load_catalog_sources(srv.REAL_DB)
-    restricted = _restricted_asset_ids()
     items: list[dict] = []
     seen: set[str] = set()
     for (category, group, model_part), assets in grouped.items():
@@ -151,7 +236,12 @@ def _build_catalog() -> list[dict]:
         if not str(model_part or "").strip():
             # 极少数白底图没有型号名 / model_dir，不能作为可生成的型号。
             continue
-        assets = [a for a in assets if str(a.asset_id) not in restricted]
+        # 只认前端「图片资产管理平台」笔记本列表可见的那批图：
+        # Gaia 笔记本池内 + 有标准色 + 2020 后 + A 级 + published + 非软隐藏。
+        assets = [a for a in assets
+                  if str(a.model_id) in valid_model_ids
+                  and a.quality == "A"
+                  and str(a.asset_id) not in blocked]
         if not assets:
             continue
         best = sorted(assets, key=lambda a: (a.quality != "A", is_black(a.color),
@@ -841,21 +931,7 @@ async def jd_delete_output(request: Request):
         conn.commit()
     finally:
         conn.close()
-    file_removed = False
-    if row["output_path"]:
-        try:
-            path = _output_dir() / row["output_path"]
-            if path.is_file():
-                path.unlink()
-                file_removed = True
-        except OSError:
-            pass
-    digest = hashlib.sha1(model_key.encode("utf-8")).hexdigest()[:10]
-    try:
-        for cached in _thumb_dir().glob(f"{digest}-*.jpg"):
-            cached.unlink(missing_ok=True)
-    except OSError:
-        pass
+    file_removed = _unlink_generated_files(model_key, row["output_path"] or "")
     return {"ok": True, "model_key": model_key, "deleted": True,
             "file_removed": file_removed}
 

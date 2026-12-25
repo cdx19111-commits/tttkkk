@@ -1,5 +1,7 @@
 """京东主图（笔记本）后端：模板 / 型号 / 预览 / 生成 / 下载。"""
 import io
+import json
+import sqlite3
 import sys
 import zipfile
 from pathlib import Path
@@ -39,9 +41,28 @@ def jd_env(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "TEMPLATE_DIR", data / "templates")
     monkeypatch.setattr(server, "THUMB_DIR", data / "thumbs")
     monkeypatch.setattr(server, "REAL_V03", v03)
-    monkeypatch.setattr(server, "REAL_DB", v03 / "gallery.db")
+    gallery = v03 / "gallery.db"
+    monkeypatch.setattr(server, "REAL_DB", gallery)
     monkeypatch.setattr(server, "FONT_PATH", "/System/Library/Fonts/Hiragino Sans GB.ttc")
     monkeypatch.setattr(engine, "_CUTOUT_CACHE", tmp_path / "cutout-cache")
+
+    # 可见口径依赖的两样：image_assets 的发布/质量/处置字段 + Gaia 笔记本池。
+    conn = sqlite3.connect(gallery)
+    conn.execute("""create table image_assets(
+        id text primary key, category text, asset_kind text, publish_state text,
+        quality_level text, disposition text, model_id text)""")
+    conn.executemany("insert into image_assets values (?,?,?,?,?,?,?)", [
+        ("asset_a", "laptop", "white", "published", "A", "", "model-asset_a"),
+        ("asset_b", "laptop", "white", "published", "A", "", "model-asset_b"),
+    ])
+    conn.commit()
+    conn.close()
+    pool = tmp_path / "gaia_model_pool_laptop.json"
+    pool.write_text(json.dumps({"models": [
+        {"model_id": "model-asset_a", "colors": ["黑色"], "launch_year": 2024},
+        {"model_id": "model-asset_b", "colors": ["银色"], "launch_year": 2024},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(jd_main, "JD_LAPTOP_POOL_PATH", str(pool))
 
     grouped = {
         ("laptop", "lenovo", "thinkpadx1"): [
@@ -232,25 +253,80 @@ def test_model_filters_and_brand_counts(jd_env):
     assert none["total"] == 0 and none["items"] == []
 
 
-def test_restricted_white_assets_are_not_offered(jd_env, tmp_path, monkeypatch):
-    import sqlite3
+def test_only_frontend_visible_assets_are_offered(jd_env, monkeypatch):
+    client = jd_env
+    gallery = server.REAL_DB
 
-    gallery = tmp_path / "gallery.db"
-    conn = sqlite3.connect(gallery)
-    conn.execute("create table image_assets(id text, category text, asset_kind text, publish_state text)")
-    conn.executemany("insert into image_assets values (?,?,?,?)", [
-        ("asset_a", "laptop", "white", "restricted"),
-        ("asset_b", "laptop", "white", "published"),
-    ])
+    def set_asset(asset_id, **fields):
+        conn = sqlite3.connect(gallery)
+        assignments = ", ".join(f"{k}=?" for k in fields)
+        conn.execute(f"update image_assets set {assignments} where id=?",
+                     [*fields.values(), asset_id])
+        conn.commit()
+        conn.close()
+        jd_main.reset_catalog_cache()
+
+    assert client.get("/api/v1/main-images/jd/models?limit=100").json()["total"] == 2
+
+    # 软隐藏 / 冻结 -> 不出现
+    set_asset("asset_a", publish_state="restricted")
+    payload = client.get("/api/v1/main-images/jd/models?limit=100").json()
+    assert payload["total"] == 1 and payload["items"][0]["asset_id"] == "asset_b"
+    set_asset("asset_a", publish_state="published")
+
+    # 处置标记（disposition）的非空图 -> 不出现
+    set_asset("asset_a", disposition="retired_20261204")
+    assert client.get("/api/v1/main-images/jd/models?limit=100").json()["total"] == 1
+    set_asset("asset_a", disposition="")
+
+    # B 级 -> 不出现
+    set_asset("asset_a", quality_level="B")
+    assert client.get("/api/v1/main-images/jd/models?limit=100").json()["total"] == 1
+    set_asset("asset_a", quality_level="A")
+
+    # 不在 Gaia 笔记本池（或 2020 前）的型号 -> 不出现
+    pool = Path(jd_main.JD_LAPTOP_POOL_PATH)
+    pool.write_text(json.dumps({"models": [
+        {"model_id": "model-asset_b", "colors": ["银色"], "launch_year": 2024},
+        {"model_id": "model-asset_a", "colors": ["黑色"], "launch_year": 2019},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    jd_main.reset_catalog_cache()
+    payload = client.get("/api/v1/main-images/jd/models?limit=100").json()
+    assert payload["total"] == 1 and payload["items"][0]["asset_id"] == "asset_b"
+    pool.write_text(json.dumps({"models": [
+        {"model_id": "model-asset_a", "colors": ["黑色"], "launch_year": 2024},
+        {"model_id": "model-asset_b", "colors": ["银色"], "launch_year": 2024},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    jd_main.reset_catalog_cache()
+    assert client.get("/api/v1/main-images/jd/models?limit=100").json()["total"] == 2
+
+
+def test_prune_out_of_scope_removes_stale_generated_rows_and_files(jd_env):
+    client = jd_env
+    template = _create_template(client).json()
+    assert template["active"] is True
+    payload = client.get("/api/v1/main-images/jd/models?limit=100").json()
+    key_a = next(x["key"] for x in payload["items"] if x["asset_id"] == "asset_a")
+    key_b = next(x["key"] for x in payload["items"] if x["asset_id"] == "asset_b")
+    for k in (key_a, key_b):
+        r = client.post("/api/v1/main-images/jd/generate", json={"model_key": k})
+        assert r.status_code == 200 and r.json()["status"] == "ok"
+
+    # 让 asset_a 不再在前端可见范围（例如被软隐藏）
+    conn = sqlite3.connect(server.REAL_DB)
+    conn.execute("update image_assets set disposition='retired_20261204' where id='asset_a'")
     conn.commit()
     conn.close()
-    monkeypatch.setattr(server, "REAL_DB", gallery)
     jd_main.reset_catalog_cache()
 
-    payload = jd_env.get("/api/v1/main-images/jd/models?limit=100").json()
-    assert payload["total"] == 1
-    assert payload["items"][0]["asset_id"] == "asset_b"
-    assert payload["items"][0]["model_name"].endswith("YOGA 14")
+    result = jd_main.prune_out_of_scope()
+    assert result["removed"] == 1
+    assert result["removed_keys"] == [key_a]
+    assert result["removed_files"] == 1
+    assert client.get(f"/api/v1/main-images/jd/output?model_key={key_a}").status_code == 404
+    assert client.get(f"/api/v1/main-images/jd/output?model_key={key_b}").status_code == 200
+    assert client.get("/api/v1/main-images/jd/models?generated=1").json()["total"] == 1
+    assert client.get("/api/v1/main-images/jd/models?limit=100").json()["total"] == 1
 
 
 def test_rename_keeps_revision_and_template_preview_image(jd_env):
