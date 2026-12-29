@@ -394,3 +394,82 @@ def test_delete_generated_main_removes_record_file_and_allows_regeneration(jd_en
     again = client.post("/api/v1/main-images/jd/generate", json={"model_key": key})
     assert again.status_code == 200 and again.json()["status"] == "ok"
     assert client.get("/api/v1/main-images/jd/models?status=ok").json()["total"] == 1
+
+
+def test_sheet_import_csv_parses_blocks_forwardfills_and_matches(jd_env):
+    client = jd_env
+    text = "\n".join([
+        "说明文字,,,",
+        "品牌,系列,型号",
+        "联想,ThinkPad,ThinkPad X1 Carbon",
+        ",,YOGA 14",
+        ",,联想",
+        ",,不存在型号",
+        "品牌,系列,型号",
+        ",,YOGA 14",
+    ])
+    response = client.post(
+        "/api/v1/main-images/jd/sheet-import/preview",
+        files={"file": ("models.csv", text.encode("utf-8-sig"), "text/csv")},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["summary"]["total_rows"] == 5
+    assert data["summary"]["matched"] == 3
+    assert data["summary"]["ambiguous"] == 1
+    assert data["summary"]["unmatched"] == 1
+    assert data["summary"]["matched_keys"] == 2
+    assert [row["row"] for row in data["rows"]] == [3, 4, 5, 6, 8]
+    first, second, third, fourth, fifth = data["rows"]
+    assert first["status"] == "matched"
+    assert first["matches"][0]["model_name"] == "联想 ThinkPad X1 Carbon"
+    assert second["brand"] == "联想" and second["series"] == "ThinkPad"  # 空单元格沿上
+    assert second["status"] == "matched"
+    assert third["status"] == "ambiguous" and third["candidate_count"] == 2
+    assert fourth["status"] == "unmatched" and fourth["matches"] == []
+    assert fifth["brand"] == "" and fifth["status"] == "matched"  # 重复表头后重新开始
+    assert data["summary"]["pool_total"] == 2
+
+
+def test_sheet_import_xlsx_reads_merged_cells_and_repeated_headers(jd_env):
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "笔记本"
+    sheet.append(["笔记本电脑型号清单"])
+    sheet.append(["品牌", "系列", "型号"])
+    sheet.append(["联想", "ThinkPad", "ThinkPad X1 Carbon"])
+    sheet.append([None, "YOGA", "YOGA 14"])
+    sheet.merge_cells("A3:A4")
+    sheet.append(["品牌", "系列", "型号"])
+    sheet.append([None, None, "YOGA 14"])
+    sheet.append(["联想", None, None])
+    output = io.BytesIO()
+    workbook.save(output)
+    response = jd_env.post(
+        "/api/v1/main-images/jd/sheet-import/preview",
+        files={"file": ("models.xlsx", output.getvalue(),
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["sheets"] == ["笔记本"]
+    assert data["summary"]["total_rows"] == 3
+    assert data["summary"]["matched"] == 3
+    assert data["rows"][1]["brand"] == "联想"  # 合并单元格向下补
+    assert data["rows"][2]["status"] == "matched"
+
+
+def test_sheet_import_rejects_bad_or_empty_uploads(jd_env):
+    response = jd_env.post(
+        "/api/v1/main-images/jd/sheet-import/preview",
+        files={"file": ("empty.csv", b"", "text/csv")},
+    )
+    assert response.status_code == 400
+    response = jd_env.post(
+        "/api/v1/main-images/jd/sheet-import/preview",
+        files={"file": ("notes.csv", "品牌,价格\n联想,100\n".encode("utf-8"), "text/csv")},
+    )
+    assert response.status_code == 422
+    assert "型号" in response.json()["detail"]

@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import os
@@ -17,10 +18,11 @@ import sqlite3
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 import zipfile
 from datetime import datetime
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
@@ -990,3 +992,250 @@ async def jd_download_selected(request: Request):
     return FileResponse(temp.name, media_type="application/zip", filename=zip_name,
                         background=BackgroundTask(
                             lambda: os.path.exists(temp.name) and os.unlink(temp.name)))
+
+# ---------------------------------------------------------------------------
+# 型号表格导入：读取上传的 xlsx/csv，按 品牌 + 系列 + 型号 匹配当前京东主图型号池
+# ---------------------------------------------------------------------------
+
+_SHEET_MAX_BYTES = 10 * 1024 * 1024
+_SHEET_MAX_ROWS = 5000
+_SHEET_MAX_MATCHES = 30
+_SHEET_MODEL_HEADERS = {"型号", "型号名称", "型号名", "机型", "机型名称", "产品型号", "商品型号", "model", "modelname"}
+_SHEET_BRAND_HEADERS = {"品牌", "品牌名称", "brand"}
+_SHEET_SERIES_HEADERS = {"系列", "系列名称", "产品系列", "series"}
+
+
+def _sheet_text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def _sheet_header_key(value) -> str:
+    text = unicodedata.normalize("NFKC", str(value or "")).strip().casefold()
+    return re.sub(r"[\s\n\r\t:：()（）\[\]【】]+", "", text)
+
+
+def _sheet_header_kind(value) -> str:
+    key = _sheet_header_key(value)
+    if not key:
+        return ""
+    if key in _SHEET_MODEL_HEADERS:
+        return "model"
+    if key in _SHEET_BRAND_HEADERS:
+        return "brand"
+    if key in _SHEET_SERIES_HEADERS:
+        return "series"
+    return ""
+
+
+def _parse_sheet_grid(grid, sheet_name: str = "") -> list[dict]:
+    """从二维表里识别型号行：支持重复表头、空行、品牌/系列向下填充。"""
+    imported: list[dict] = []
+    header = None
+    last_brand = ""
+    last_series = ""
+    for row_no, values in enumerate(grid, start=1):
+        cells = [_sheet_text(value) for value in values]
+        colmap: dict[str, int] = {}
+        for index, value in enumerate(cells):
+            kind = _sheet_header_kind(value)
+            if kind and kind not in colmap:
+                colmap[kind] = index
+        if "model" in colmap:
+            # 每段新表头都重新开始；表格里常见的“多段重复表头”就是这样处理。
+            header = colmap
+            last_brand = ""
+            last_series = ""
+            continue
+        if header is None:
+            continue
+        model_col = header["model"]
+        if model_col >= len(cells):
+            continue
+        model = cells[model_col].strip()
+        if not model or _sheet_header_kind(model) == "model":
+            continue
+        brand = ""
+        series = ""
+        if "brand" in header and header["brand"] < len(cells):
+            brand = cells[header["brand"]].strip()
+        if "series" in header and header["series"] < len(cells):
+            series = cells[header["series"]].strip()
+        if brand:
+            last_brand = brand
+        if series:
+            last_series = series
+        imported.append({
+            "sheet": sheet_name,
+            "row": row_no,
+            "brand": last_brand,
+            "series": last_series,
+            "model": model,
+        })
+        if len(imported) > _SHEET_MAX_ROWS:
+            raise HTTPException(422, f"型号行超过 {_SHEET_MAX_ROWS} 行，请拆小一点再传")
+    return imported
+
+
+def _decode_sheet_text(content: bytes) -> str:
+    for encoding in ("utf-8-sig", "utf-16", "gb18030"):
+        try:
+            return content.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return content.decode("utf-8", errors="replace")
+
+
+def _read_sheet_grids(content: bytes):
+    """把上传内容转成 [(sheet_name, rows)]；xlsx 用 openpyxl，其余按 CSV。"""
+    if content[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        raise HTTPException(422, "不支持旧版 .xls，请另存为 .xlsx 或 .csv 后再传")
+    if content[:4] == b"PK\x03\x04":
+        from openpyxl import load_workbook
+        try:
+            workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+        except Exception as exc:
+            raise HTTPException(422, "Excel 文件无法读取，请确认是有效的 .xlsx") from exc
+        try:
+            grids = []
+            for worksheet in workbook.worksheets:
+                if getattr(worksheet, "sheet_state", "visible") != "visible":
+                    continue
+                rows = [[_sheet_text(cell) for cell in row]
+                        for row in worksheet.iter_rows(values_only=True)]
+                grids.append((str(worksheet.title or "Sheet"), rows))
+            if not grids:
+                raise HTTPException(422, "Excel 里没有可读的工作表")
+            return grids
+        finally:
+            workbook.close()
+    text = _decode_sheet_text(content)
+    try:
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",\t;|")
+    except csv.Error:
+        dialect = csv.excel
+    rows = [list(row) for row in csv.reader(StringIO(text), dialect)]
+    return [("csv", rows)]
+
+
+def _sheet_norm(value) -> str:
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return re.sub(r"[\s\-_·・/\\()（）\[\]【】,，.。:：;；'\"“”‘’&]+", "", text)
+
+
+def _sheet_brand_key(value) -> str:
+    text = unicodedata.normalize("NFKC", str(value or "")).strip().casefold()
+    text = re.sub(r"[（(][^（）()]*[）)]", "", text).strip()
+    text = re.sub(r"[\s_\-·・]+", "", text)
+    if text in {"苹果", "apple"}:
+        return "apple"
+    return text
+
+
+def _sheet_model_forms(brand: str, series: str, model: str) -> set[str]:
+    """从 品牌/系列/型号 造出用于匹配的候选文本（忽略空格标点、小写）。"""
+    m = _sheet_norm(model)
+    if not m:
+        return set()
+    forms = {m}
+    s = _sheet_norm(series)
+    b = _sheet_norm(brand)
+    s_short = re.sub(r"(系列|系)$", "", s)
+    for prefix in (s, s_short, b, b + s, b + s_short):
+        if prefix:
+            forms.add(prefix + m)
+    if _sheet_brand_key(brand) == "apple":
+        forms.add("macbook" + m)  # 表里写“Air 25年 13寸”，池里叫“MacBook Air 25年 13寸”
+    return {form for form in forms if len(form) >= 2}
+
+
+def _match_sheet_row(row: dict, catalog: list[dict]) -> list[dict]:
+    brand = _sheet_brand_key(row.get("brand"))
+    pool = catalog
+    if brand:
+        pool = [item for item in catalog if _sheet_brand_key(item.get("brand")) == brand]
+    if not pool:
+        return []
+    forms = _sheet_model_forms(row.get("brand") or "", row.get("series") or "",
+                               row.get("model") or "")
+    if not forms:
+        return []
+    exact = []
+    partial = []
+    for item in pool:
+        name = _sheet_norm(item.get("model_name"))
+        if not name:
+            continue
+        if name in forms:
+            exact.append(item)
+        elif any(form in name for form in forms):
+            partial.append(item)
+    found = list(exact) + [item for item in partial if item not in exact]
+    found.sort(key=lambda item: (item.get("model_name") or "", item.get("key") or ""))
+    return found
+
+
+@router.post("/sheet-import/preview")
+async def jd_sheet_import_preview(file: UploadFile = File(...)):
+    """上传型号表格正文，返回逐行匹配结果；不写库、不自动生成。"""
+    content = await file.read()
+    if not content:
+        raise HTTPException(400, "上传的文件是空的")
+    if len(content) > _SHEET_MAX_BYTES:
+        raise HTTPException(413, "表格文件不能超过 10MB")
+    try:
+        grids = _read_sheet_grids(content)
+        parsed: list[dict] = []
+        for sheet_name, grid in grids:
+            parsed.extend(_parse_sheet_grid(grid, sheet_name))
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(422, f"表格解析失败：{exc}") from exc
+    if not parsed:
+        raise HTTPException(422, "没有读到型号行；请确认表格里有一列的列名是「型号」")
+    if len(parsed) > _SHEET_MAX_ROWS:
+        raise HTTPException(422, f"型号行超过 {_SHEET_MAX_ROWS} 行，请拆小一点再传")
+
+    catalog = jd_catalog()
+    rows = []
+    for item in parsed:
+        matches = _match_sheet_row(item, catalog)
+        if len(matches) == 1:
+            status = "matched"
+        elif matches:
+            status = "ambiguous"
+        else:
+            status = "unmatched"
+        rows.append({
+            **item,
+            "status": status,
+            "candidate_count": len(matches),
+            "matches": [{"key": match["key"], "model_name": match["model_name"],
+                         "brand": match["brand"]} for match in matches[:_SHEET_MAX_MATCHES]],
+            "matches_truncated": len(matches) > _SHEET_MAX_MATCHES,
+        })
+
+    unique_keys = {(_sheet_norm(row.get("brand")), _sheet_norm(row.get("series")),
+                    _sheet_norm(row.get("model"))) for row in rows}
+    good_keys = {row["matches"][0]["key"] for row in rows if row["status"] == "matched"}
+    summary = {
+        "total_rows": len(rows),
+        "unique_models": len(unique_keys),
+        "duplicate_rows": len(rows) - len(unique_keys),
+        "matched": sum(1 for row in rows if row["status"] == "matched"),
+        "ambiguous": sum(1 for row in rows if row["status"] == "ambiguous"),
+        "unmatched": sum(1 for row in rows if row["status"] == "unmatched"),
+        "matched_keys": len(good_keys),
+        "pool_total": len(catalog),
+    }
+    return {
+        "file_name": file.filename or "",
+        "sheets": [name for name, _grid in grids],
+        "rows": rows,
+        "summary": summary,
+    }
+
