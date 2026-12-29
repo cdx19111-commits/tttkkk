@@ -102,12 +102,77 @@ def _thumb_dir() -> Path:
     return path
 
 
+# 业务方上传图片要求单张不超过 300KB；用 300,000 字节留出余量。
+JD_OUTPUT_MAX_BYTES = 300_000
+JD_OUTPUT_QUALITIES = tuple(range(95, 4, -5))
+
+
 def _output_name(model_key: str) -> str:
-    return hashlib.sha256(model_key.encode("utf-8")).hexdigest()[:24] + ".png"
+    return hashlib.sha256(model_key.encode("utf-8")).hexdigest()[:24] + ".jpg"
+
+
+def _output_file_type(path: Path) -> tuple[str, str]:
+    suffix = path.suffix.lower()
+    if suffix in (".jpg", ".jpeg"):
+        return "image/jpeg", ".jpg"
+    if suffix == ".webp":
+        return "image/webp", ".webp"
+    return "image/png", ".png"
+
+
+def _write_output_jpeg(image, path: Path) -> int:
+    """把生成的京东主图存成 JPEG，必要时逐档降质，保证不超过 300KB。"""
+    from PIL import Image
+
+    if image.mode in ("RGBA", "LA", "P"):
+        rgba = image.convert("RGBA")
+        background = Image.new("RGB", rgba.size, "white")
+        background.paste(rgba, mask=rgba.getchannel("A"))
+        image = background
+    else:
+        image = image.convert("RGB")
+    for quality in JD_OUTPUT_QUALITIES:
+        buffer = BytesIO()
+        image.save(buffer, "JPEG", quality=quality, optimize=True)
+        data = buffer.getvalue()
+        if len(data) <= JD_OUTPUT_MAX_BYTES:
+            path.write_bytes(data)
+            return len(data)
+    # 极端图片（例如大量噪点）在最低常规质量下仍超限时继续降质；
+    # 宁可质量再低一点，也要保证业务能够上传。
+    for quality in (4, 3, 2, 1):
+        buffer = BytesIO()
+        image.save(buffer, "JPEG", quality=quality, optimize=True)
+        data = buffer.getvalue()
+        if len(data) <= JD_OUTPUT_MAX_BYTES:
+            path.write_bytes(data)
+            return len(data)
+    raise RuntimeError("生成主图压缩后仍超过 300KB")
+
+
+def _upload_file(path: Path) -> tuple[Path, str, str]:
+    """返回可直接交给业务上传的文件（≤300KB）、媒体类型和扩展名。
+
+    新生成的主图本身已是 ≤300KB 的 JPEG；历史 PNG 超过限制时按需转成
+    JPEG 缓存再返回，不修改历史文件、也不写数据库。
+    """
+    media_type, ext = _output_file_type(path)
+    try:
+        within_limit = path.stat().st_size <= JD_OUTPUT_MAX_BYTES
+    except OSError:
+        within_limit = True
+    if within_limit:
+        return path, media_type, ext
+    cache = _thumb_dir() / f"upload-{path.stem}-{int(path.stat().st_mtime)}.jpg"
+    if not cache.is_file():
+        from PIL import Image
+        with Image.open(path) as image:
+            _write_output_jpeg(image, cache)
+    return cache, "image/jpeg", ".jpg"
 
 
 def _unlink_generated_files(model_key: str, output_path: str) -> bool:
-    """删除一张已生成主图的输出 PNG 和缩略图缓存，返回是否删到了 PNG。"""
+    """删除一张已生成主图的输出文件和缩略图缓存，返回是否删到了文件。"""
     removed = False
     if output_path:
         try:
@@ -798,10 +863,16 @@ async def jd_generate(request: Request):
         image = _compose_for_item(item, cfg, template["image_path"] or "")
         staging = out_path.with_name(out_path.name + f".{uuid.uuid4().hex}.tmp")
         try:
-            image.save(staging, "PNG")
+            _write_output_jpeg(image, staging)
             os.replace(staging, out_path)
         finally:
             staging.unlink(missing_ok=True)
+        previous_output = prev["output_path"] if prev is not None else ""
+        if previous_output and previous_output != out_name:
+            try:
+                (_output_dir() / previous_output).unlink(missing_ok=True)
+            except OSError:
+                pass
         digest = srv.sha256(out_path)
         width, height = image.size
         status, error = "ok", ""
@@ -875,12 +946,13 @@ def jd_output(model_key: str = Query(...), download: int = 0):
     path = _output_dir() / row["output_path"]
     if not path.is_file():
         raise HTTPException(404, "生成文件不存在")
+    served, media_type, ext = _upload_file(path)
     if download:
         item = jd_item(model_key) or {}
         name = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_",
                       item.get("model_name") or model_key).strip() or "京东主图"
-        return FileResponse(path, media_type="image/png", filename=f"{name}.png")
-    return FileResponse(path, media_type="image/png",
+        return FileResponse(served, media_type=media_type, filename=f"{name}{ext}")
+    return FileResponse(served, media_type=media_type,
                         headers={"Cache-Control": "private, no-cache"})
 
 
@@ -961,10 +1033,11 @@ async def jd_download_selected(request: Request):
         if not path.is_file():
             continue
         item = jd_item(key) or {}
-        selected.append((item.get("model_name") or key, path))
+        served, _media_type, ext = _upload_file(path)
+        selected.append((item.get("model_name") or key, served, ext))
     if not selected:
         raise HTTPException(404, "选中的型号没有可下载的主图")
-    total_bytes = sum(path.stat().st_size for _, path in selected)
+    total_bytes = sum(path.stat().st_size for _, path, _ext in selected)
     if total_bytes > 500 * 1024 * 1024:
         raise HTTPException(413, "选中图片太大，超过单次下载限制")
 
@@ -973,12 +1046,12 @@ async def jd_download_selected(request: Request):
     try:
         used = set()
         with zipfile.ZipFile(temp.name, "w", zipfile.ZIP_DEFLATED) as archive:
-            for name, path in selected:
+            for name, path, ext in selected:
                 stem = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", name).strip() or "主图"
-                filename = f"{stem}.png"
+                filename = f"{stem}{ext}"
                 counter = 2
                 while filename in used:
-                    filename = f"{stem}_{counter}.png"
+                    filename = f"{stem}_{counter}{ext}"
                     counter += 1
                 used.add(filename)
                 archive.write(path, filename)
@@ -1238,4 +1311,3 @@ async def jd_sheet_import_preview(file: UploadFile = File(...)):
         "rows": rows,
         "summary": summary,
     }
-

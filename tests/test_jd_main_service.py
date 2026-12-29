@@ -138,8 +138,11 @@ def test_models_and_template_flow(jd_env):
     assert body["template_revision"] == 2
     assert body["output_url"].startswith("/api/v1/main-images/jd/output")
 
-    with Image.open(io.BytesIO(client.get(body["output_url"].split("&t=")[0]).content)) as image:
+    generated_bytes = client.get(body["output_url"].split("&t=")[0]).content
+    assert len(generated_bytes) <= 300_000
+    with Image.open(io.BytesIO(generated_bytes)) as image:
         assert image.size == (1080, 1080)
+        assert image.format == "JPEG"
 
     after = client.get("/api/v1/main-images/jd/models?status=ok").json()
     assert after["total"] == 1
@@ -178,6 +181,9 @@ def test_models_and_template_flow(jd_env):
     download = client.get(f"/api/v1/main-images/jd/output?model_key={first_key}&download=1")
     assert download.status_code == 200
     assert "attachment" in download.headers.get("content-disposition", "")
+    assert download.headers["content-type"].startswith("image/jpeg")
+    assert ".jpg" in download.headers.get("content-disposition", "")
+    assert len(download.content) <= 300_000
 
     # 批量 ZIP
     batch = client.post("/api/v1/main-images/jd/download-selected", json={"model_keys": [first_key]})
@@ -185,7 +191,7 @@ def test_models_and_template_flow(jd_env):
     assert batch.headers["content-type"].startswith("application/zip")
     with zipfile.ZipFile(io.BytesIO(batch.content)) as archive:
         names = archive.namelist()
-    assert len(names) == 1 and names[0].endswith(".png")
+    assert len(names) == 1 and names[0].endswith(".jpg")
 
 
 def test_upload_background_template_and_delete(jd_env):
@@ -473,3 +479,30 @@ def test_sheet_import_rejects_bad_or_empty_uploads(jd_env):
     )
     assert response.status_code == 422
     assert "型号" in response.json()["detail"]
+
+
+def test_jd_output_jpeg_is_under_300kb_even_for_noisy_image(tmp_path):
+    noise = Image.effect_noise((1080, 1080), 120).convert("RGB")
+    target = tmp_path / "noise.jpg"
+    written = jd_main._write_output_jpeg(noise, target)
+    assert written == target.stat().st_size
+    assert written <= 300_000
+    with Image.open(target) as image:
+        assert image.format == "JPEG"
+        assert image.size == (1080, 1080)
+
+
+def test_jd_legacy_large_png_output_served_as_jpeg_without_touching_original(jd_env, tmp_path):
+    noise = Image.effect_noise((1080, 1080), 120).convert("RGB")
+    legacy = tmp_path / "legacy-output.png"
+    noise.save(legacy, "PNG")
+    assert legacy.stat().st_size > 300_000
+
+    served, media_type, ext = jd_main._upload_file(legacy)
+    assert media_type == "image/jpeg" and ext == ".jpg"
+    assert served != legacy
+    assert served.stat().st_size <= 300_000
+    assert legacy.stat().st_size > 300_000
+    with Image.open(served) as image:
+        assert image.format == "JPEG"
+        assert image.size == (1080, 1080)
