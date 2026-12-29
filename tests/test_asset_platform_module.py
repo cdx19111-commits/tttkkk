@@ -83,6 +83,17 @@ def test_asset_platform_1_1_17_has_earphone_option_and_param_columns():
     assert meta["version"] == "1.1.17"
     assert '<option value="earphone">耳机</option>' in js
     assert "data.param_fields" in js
+
+
+def test_asset_platform_1_1_18_uses_logo_mark_as_favicon():
+    version = ROOT / "frontend-modules/asset-platform/versions/1.1.18"
+    meta = json.loads((version / "module.json").read_text(encoding="utf-8"))
+    js = (version / "module.js").read_text(encoding="utf-8")
+    assert meta["version"] == "1.1.18"
+    assert "function installFaviconFromLogo()" in js
+    assert "document.querySelector('.logo-mark')" in js
+    assert "link.rel = 'icon'" in js
+    assert "canvas.toDataURL('image/png')" in js
     assert (ROOT / "frontend-modules/asset-platform/current").resolve() == version.resolve()
 
 
@@ -105,4 +116,22 @@ def test_coverage_1_3_3_adds_watch_card():
     assert "watch: {label: '手表'}" in js
     assert "'phone', 'tablet', 'laptop', 'earphone', 'watch'" in js
     assert "coverageCategory === 'watch'" in js
+
+
+def test_coverage_1_3_4_is_fluid_five_cards_and_removes_year_scope_switch():
+    version = ROOT / "frontend-modules/coverage/versions/1.3.4"
+    meta = json.loads((version / "module.json").read_text(encoding="utf-8"))
+    html = (version / "index.html").read_text(encoding="utf-8")
+    js = (version / "module.js").read_text(encoding="utf-8")
+    css = (version / "module.css").read_text(encoding="utf-8")
+    assert meta["version"] == "1.3.4"
+    assert "coverageScopeSwitch" not in html and "2021 年及以后" not in html and "盖亚全量" not in html
+    assert "coverageScope" not in js and "post2021" not in js
+    assert "2021" not in js and "盖亚全量" not in js
+    assert "data-coverage-scope" not in js
+    assert "scope: 'all'" in js
+    assert "max-width: none" in css
+    assert ".coverage-scope-switch" not in css
+    assert "grid-template-columns: repeat(5, minmax(0, 1fr))" in css
+    assert "min-width: 900px" in css
     assert (ROOT / "frontend-modules/coverage/current").resolve() == version.resolve()
